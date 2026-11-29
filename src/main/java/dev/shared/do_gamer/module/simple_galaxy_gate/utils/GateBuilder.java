@@ -116,8 +116,7 @@ public final class GateBuilder {
         }
 
         if (!this.canBuildGG(info)) {
-            this.state = BuildState.END;
-            this.spinTimer.activate(5_000L); // A captcha from the last spins arrives before the ship switch
+            this.endBuilding();
             System.out.println("Cannot build gate due to insufficient resources, skipping building.");
             return true; // Cannot build gate due to resources
         }
@@ -200,7 +199,7 @@ public final class GateBuilder {
         // A ship switch re-creates the hero, and the client keeps a captcha (its boxes) on the
         // hero. Switched during a captcha, the boxes are gone while the server still waits for
         // them and keeps the ship from moving. Wait until the captcha is over.
-        if (CaptchaBoxDetector.hasCaptchaBoxes(this.module.entities)) {
+        if (this.needsShipSwitch(hangarId) && CaptchaBoxDetector.hasCaptchaBoxes(this.module.entities)) {
             this.spinTimer.activate(1_000L);
             return;
         }
@@ -266,6 +265,18 @@ public final class GateBuilder {
         this.switchingShip = true;
         this.module.backpageHelper.changeHangar(Integer.parseInt(hangarId));
         return false;
+    }
+
+    /**
+     * Checks if switching to the ship in the given hangar would change the ship
+     * (switching is enabled and the hero is not on that ship yet).
+     */
+    private boolean needsShipSwitch(String hangarId) {
+        if (!this.module.getConfig().builder.switchShip.enabled) {
+            return false;
+        }
+        String currentHangar = String.valueOf(this.module.backpageHelper.getActiveHangarId());
+        return !(currentHangar.equals(hangarId) && this.isActiveShip(hangarId));
     }
 
     /**
@@ -359,8 +370,18 @@ public final class GateBuilder {
         }
 
         // Gate already built
+        this.endBuilding();
+    }
+
+    /**
+     * Ends building. If the hero switches back to the gate ship, waits 5 s first,
+     * so a captcha from the last spins reaches the map before the switch.
+     */
+    private void endBuilding() {
         this.state = BuildState.END;
-        this.spinTimer.activate(5_000L); // A captcha from the last spins arrives before the ship switch
+        if (this.needsShipSwitch(this.module.getConfig().builder.switchShip.shipForGate)) {
+            this.spinTimer.activate(5_000L);
+        }
     }
 
     /**
