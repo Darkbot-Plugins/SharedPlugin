@@ -5,6 +5,7 @@ import java.util.List;
 import dev.shared.do_gamer.module.simple_galaxy_gate.SimpleGalaxyGate;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.Maps;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.SimpleGalaxyGateConfig;
+import dev.shared.utils.CaptchaBoxDetector;
 import eu.darkbot.api.PluginAPI;
 import eu.darkbot.api.game.galaxy.GalaxyGate;
 import eu.darkbot.api.game.galaxy.GalaxyInfo;
@@ -116,6 +117,7 @@ public final class GateBuilder {
 
         if (!this.canBuildGG(info)) {
             this.state = BuildState.END;
+            this.spinTimer.activate(5_000L); // A captcha from the last spins arrives before the ship switch
             System.out.println("Cannot build gate due to insufficient resources, skipping building.");
             return true; // Cannot build gate due to resources
         }
@@ -195,6 +197,14 @@ public final class GateBuilder {
      * Handles ship switching for build states.
      */
     private void handleShipSwitch(String hangarId, BuildState successState) {
+        // A ship switch re-creates the hero, and the client keeps a captcha (its boxes) on the
+        // hero. Switched during a captcha, the boxes are gone while the server still waits for
+        // them and keeps the ship from moving. Wait until the captcha is over.
+        if (CaptchaBoxDetector.hasCaptchaBoxes(this.module.entities)) {
+            this.spinTimer.activate(1_000L);
+            return;
+        }
+
         if (this.switchToShip(hangarId)) {
             this.state = successState;
             this.spinTimer.activate(5_000L); // Wait after switching
@@ -350,6 +360,7 @@ public final class GateBuilder {
 
         // Gate already built
         this.state = BuildState.END;
+        this.spinTimer.activate(5_000L); // A captcha from the last spins arrives before the ship switch
     }
 
     /**
