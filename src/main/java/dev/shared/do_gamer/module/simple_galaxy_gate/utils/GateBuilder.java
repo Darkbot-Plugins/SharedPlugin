@@ -5,6 +5,7 @@ import java.util.List;
 import dev.shared.do_gamer.module.simple_galaxy_gate.SimpleGalaxyGate;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.Maps;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.SimpleGalaxyGateConfig;
+import dev.shared.utils.CaptchaBoxDetector;
 import eu.darkbot.api.PluginAPI;
 import eu.darkbot.api.game.galaxy.GalaxyGate;
 import eu.darkbot.api.game.galaxy.GalaxyInfo;
@@ -115,7 +116,7 @@ public final class GateBuilder {
         }
 
         if (!this.canBuildGG(info)) {
-            this.state = BuildState.END;
+            this.endBuilding();
             System.out.println("Cannot build gate due to insufficient resources, skipping building.");
             return true; // Cannot build gate due to resources
         }
@@ -195,6 +196,14 @@ public final class GateBuilder {
      * Handles ship switching for build states.
      */
     private void handleShipSwitch(String hangarId, BuildState successState) {
+        // A ship switch re-creates the hero, and the client keeps a captcha (its boxes) on the
+        // hero. Switched during a captcha, the boxes are gone while the server still waits for
+        // them and keeps the ship from moving. Wait until the captcha is over.
+        if (this.needsShipSwitch(hangarId) && CaptchaBoxDetector.hasCaptchaBoxes(this.module.entities)) {
+            this.spinTimer.activate(1_000L);
+            return;
+        }
+
         if (this.switchToShip(hangarId)) {
             this.state = successState;
             this.spinTimer.activate(5_000L); // Wait after switching
@@ -256,6 +265,18 @@ public final class GateBuilder {
         this.switchingShip = true;
         this.module.backpageHelper.changeHangar(Integer.parseInt(hangarId));
         return false;
+    }
+
+    /**
+     * Checks if switching to the ship in the given hangar would change the ship
+     * (switching is enabled and the hero is not on that ship yet).
+     */
+    private boolean needsShipSwitch(String hangarId) {
+        if (!this.module.getConfig().builder.switchShip.enabled) {
+            return false;
+        }
+        String currentHangar = String.valueOf(this.module.backpageHelper.getActiveHangarId());
+        return !(currentHangar.equals(hangarId) && this.isActiveShip(hangarId));
     }
 
     /**
@@ -349,7 +370,18 @@ public final class GateBuilder {
         }
 
         // Gate already built
+        this.endBuilding();
+    }
+
+    /**
+     * Ends building. If the hero switches back to the gate ship, waits 5 s first,
+     * so a captcha from the last spins reaches the map before the switch.
+     */
+    private void endBuilding() {
         this.state = BuildState.END;
+        if (this.needsShipSwitch(this.module.getConfig().builder.switchShip.shipForGate)) {
+            this.spinTimer.activate(5_000L);
+        }
     }
 
     /**
