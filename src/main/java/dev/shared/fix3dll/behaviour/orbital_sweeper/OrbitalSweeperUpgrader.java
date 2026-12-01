@@ -160,9 +160,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         } else if (!this.bot.isRunning()) {
             this.wasRunning = false;
             if (this.state != SweeperState.IDLE) {
-                this.leaveWindow();
-                this.endCycle("bot was stopped");
-                this.schedule.checkIn(0);
+                this.interrupt("bot was stopped");
             }
         }
     }
@@ -199,7 +197,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
 
     private void tickCycle() {
         if (this.startConditions.isUnsafe()) {
-            this.abort("hero invalid or captcha present");
+            this.interrupt("hero invalid or captcha present");
         } else if (this.cycleTimeout.isInactive()) {
             this.abort("no progress for too long in " + this.state);
         } else if (this.stepDelay.isInactive()) {
@@ -218,10 +216,14 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Turning skipping on while an upgrade runs should not have to wait until it finishes.
+     * Turning skipping on while an upgrade runs should not have to wait until it finishes. A change
+     * made during a cycle is left for when the cycle has ended, as it may have decided already.
      */
     private void checkSoonIfSkippingWasEnabled() {
-        if (this.config.useXyralith && !this.useXyralithBefore && this.state == SweeperState.IDLE) {
+        if (this.state != SweeperState.IDLE) {
+            return;
+        }
+        if (this.config.useXyralith && !this.useXyralithBefore) {
             this.schedule.checkIn(0);
         }
         this.useXyralithBefore = this.config.useXyralith;
@@ -426,6 +428,16 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
             this.failedCycles = 0;
             this.log(MAX_FAILED_CYCLES + " cycles failed in a row - next check " + this.schedule.describeNextCheck());
         }
+    }
+
+    /**
+     * Ends the running cycle for a reason outside the feature, which does not count as a failure.
+     * The check stays due, so a new cycle starts as soon as the start conditions allow it again.
+     */
+    private void interrupt(final String reason) {
+        this.leaveWindow();
+        this.endCycle(reason);
+        this.schedule.checkIn(0);
     }
 
     private void endCycle(final String reason) {

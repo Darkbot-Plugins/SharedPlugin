@@ -842,7 +842,6 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
                 this.hasUnfilledSlot(),
                 this.planner.msUntilRetry());
         this.nextCycle.activate(delay);
-        this.lastSetup = this.setup();
         this.log(reason + " - next check in " + delay / TimeUtils.MINUTE + " min");
     }
 
@@ -853,7 +852,6 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private void retrySoon() {
         this.nextCycle.activate(RETRY_PAUSE_MS);
         this.schedule.setNextCheckIn(RETRY_PAUSE_MS);
-        this.lastSetup = this.setup();
         this.log("retrying - next check in " + RETRY_PAUSE_MS / TimeUtils.MINUTE + " min");
     }
 
