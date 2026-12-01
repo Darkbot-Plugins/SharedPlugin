@@ -14,6 +14,8 @@ import dev.shared.fix3dll.utils.WindowSession;
 
 import eu.darkbot.api.PluginAPI;
 import eu.darkbot.api.config.ConfigSetting;
+import eu.darkbot.api.events.EventHandler;
+import eu.darkbot.api.events.Listener;
 import eu.darkbot.api.extensions.Behavior;
 import eu.darkbot.api.extensions.Configurable;
 import eu.darkbot.api.extensions.Feature;
@@ -21,6 +23,7 @@ import eu.darkbot.api.extensions.Installable;
 import eu.darkbot.api.managers.BotAPI;
 import eu.darkbot.api.managers.EventBrokerAPI;
 import eu.darkbot.api.managers.GameScreenAPI;
+import eu.darkbot.api.managers.StarSystemAPI;
 import eu.darkbot.util.TimeUtils;
 import eu.darkbot.util.Timer;
 
@@ -36,9 +39,11 @@ import eu.darkbot.util.Timer;
  * because it reads game data owned by that thread and clicks inside the game client.
  */
 @Feature(name = "Orbital Sweeper Upgrader", description = "Upgrades the Trinity Trials Orbital Sweeper module with Quantum Prisms and optionally skips with Xyralith.")
-public final class OrbitalSweeperUpgrader implements Behavior, Configurable<OrbitalSweeperConfig>, Installable {
+public final class OrbitalSweeperUpgrader implements Behavior, Configurable<OrbitalSweeperConfig>, Installable, Listener {
     private static final String LOG_PREFIX = "OrbitalSweeperUpgrader: ";
     private static final long FIRST_CHECK_MS = 5_000L;
+    /** Map id DarkBot reports while the game is not loaded, e.g. during a reload. */
+    private static final int NO_MAP_ID = -1;
     private static final long STALL_TIMEOUT_MS = TimeUtils.MINUTE;
     private static final long STEP_DELAY_MS = 1_000L;
     /** Time the server has to answer the opening of the window or a click. */
@@ -110,16 +115,29 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     @Override
     public void install(final PluginAPI api) {
         this.events.registerListener(this.gainLog);
+        this.events.registerListener(this);
     }
 
     /**
-     * Called by the bot when the feature is unloaded; neither the log listener nor the window
-     * lock may outlive it.
+     * Called by the bot when the feature is unloaded; neither the listeners nor the window lock
+     * may outlive it.
      */
     @Override
     public void uninstall() {
         this.events.unregisterListener(this.gainLog);
+        this.events.unregisterListener(this);
         this.session.release();
+    }
+
+    /**
+     * Called by the bot on every map change. Coming from {@link #NO_MAP_ID} means the game has
+     * just been loaded again; a module that waits for that is checked shortly after.
+     */
+    @EventHandler
+    public void onMapChange(final StarSystemAPI.MapChangeEvent event) {
+        if (event.getPrevious().getId() == NO_MAP_ID && this.isEnabled() && this.schedule.waitsForReload()) {
+            this.schedule.checkIn(FIRST_CHECK_MS);
+        }
     }
 
     /**

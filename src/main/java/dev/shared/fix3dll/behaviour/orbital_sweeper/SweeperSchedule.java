@@ -21,7 +21,8 @@ import eu.darkbot.api.managers.BotAPI;
  *       new gain replaces the time of the previous one.</li>
  * </ul>
  * A time that is not set is {@link #NEVER}. Without a running upgrade nothing is planned, so
- * the module is only looked at again once enough Quantum Prisms have been received.
+ * the module is only looked at again once enough Quantum Prisms have been received. At the
+ * maximum level with no readable season end, it is looked at again after the next game reload.
  *
  * <p>Shared as a singleton between the behavior, which updates it on the bot's main tick, and
  * the status row of the settings window, which reads it from the UI thread. Everything the UI
@@ -38,6 +39,8 @@ public final class SweeperSchedule implements API.Singleton {
     /** Zero at first, so that the first check is due as soon as the bot runs. */
     private volatile long soonAt;
     private volatile long gainAt = NEVER;
+    /** Set at the maximum level when the season end could not be read; see {@link #waitsForReload()}. */
+    private volatile boolean checkOnReload;
 
     // Main thread only
     private Optional<SweeperSnapshot> last = Optional.empty();
@@ -81,11 +84,13 @@ public final class SweeperSchedule implements API.Singleton {
 
     /**
      * Plans the next check from the state a cycle ended with: shortly after the running upgrade
-     * ends. Without a running upgrade nothing is planned and gains decide.
+     * ends. Without a running upgrade nothing is planned and gains decide; at the maximum level,
+     * where gains do not matter, the next game reload does.
      * @param snapshot the module state the cycle ended with
      */
     void planAfter(final SweeperSnapshot snapshot) {
         this.remember(snapshot, snapshot.isBuilding() ? ScheduleTime.randomInMinuteAfter(snapshot.endsAt()) : NEVER);
+        this.checkOnReload = snapshot.isMax();
     }
 
     /**
@@ -104,6 +109,7 @@ public final class SweeperSchedule implements API.Singleton {
      */
     private void remember(final SweeperSnapshot snapshot, final long checkAt) {
         this.plannedAt = checkAt;
+        this.checkOnReload = false;
         if (this.gainArrivedAt <= snapshot.receivedAt()) {
             this.gainAt = NEVER;
         }
@@ -167,6 +173,14 @@ public final class SweeperSchedule implements API.Singleton {
         this.state = this.last.map(snapshot -> snapshot.statusLines(this.received)).orElse(List.of());
     }
 
+    /**
+     * @return {@code true} if the module is at the maximum level and its season end could not be
+     *         read, so that only a game reload, which brings fresh data, is worth a check
+     */
+    boolean waitsForReload() {
+        return this.checkOnReload;
+    }
+
     private long nextCheckAt() {
         return Math.min(this.plannedAt, Math.min(this.soonAt, this.gainAt));
     }
@@ -188,7 +202,7 @@ public final class SweeperSchedule implements API.Singleton {
             return "when the bot is started";
         }
         if (at == NEVER) {
-            return "when resources are received";
+            return this.checkOnReload ? "when the game is reloaded" : "when resources are received";
         }
         return at <= System.currentTimeMillis() ? "now" : "~" + ScheduleTime.roundedUp(at);
     }
