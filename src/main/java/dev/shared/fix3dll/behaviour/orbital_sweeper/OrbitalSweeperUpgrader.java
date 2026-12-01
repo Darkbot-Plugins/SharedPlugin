@@ -323,6 +323,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private void begin() {
         if (this.session.claim()) {
             this.schedule.startCycle();
+            this.window.startCycle();
             this.pendingGains.clear();
             this.collectingGains = true;
             this.reader.refresh();
@@ -357,10 +358,15 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         }
     }
 
+    /**
+     * Opened through DarkBot, the window has to show up within {@link #VERIFY_MS}. Opened through
+     * its menu icon, the game creates it first, which may take longer; the stall timeout bounds
+     * that wait instead.
+     */
     private void handleOpening() {
         if (this.window.open()) {
             this.state = SweeperState.SHOWING_TAB;
-        } else if (this.verify.isInactive()) {
+        } else if (this.verify.isInactive() && !this.window.wasIconClicked()) {
             this.abort("the Trinity Trials window did not open");
         }
     }

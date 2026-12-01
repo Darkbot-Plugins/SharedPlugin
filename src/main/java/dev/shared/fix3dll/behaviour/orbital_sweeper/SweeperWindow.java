@@ -9,7 +9,6 @@ import eu.darkbot.api.game.other.Gui;
 import eu.darkbot.api.game.other.Point;
 import eu.darkbot.api.managers.GameScreenAPI;
 import eu.darkbot.api.managers.WindowAPI;
-import eu.darkbot.util.Timer;
 
 /**
  * Thin adapter over the in-game Trinity Trials window.
@@ -33,11 +32,6 @@ final class SweeperWindow {
     private static final int SWEEPER_TAB_Y = 33;
     private static final int ACTION_BUTTON_X = 488;
     private static final int ACTION_BUTTON_Y = 383;
-    /**
-     * Time the window gets to appear after a click on the menu icon. The icon is not clicked
-     * again meanwhile, as a second click would close the window it just opened.
-     */
-    private static final long ICON_SETTLE_MS = 5_000L;
 
     private final GameScreenAPI screen;
     /**
@@ -49,7 +43,12 @@ final class SweeperWindow {
     @SuppressWarnings("deprecation")
     private final WindowAPI mouse;
     private final FeatureMenu menu;
-    private final Timer iconSettle = Timer.get();
+    /**
+     * Whether the menu icon was clicked in the running cycle. It is not clicked again before the
+     * next cycle, as the icon toggles the window and a second click could close it while it
+     * is still being created.
+     */
+    private boolean iconClicked;
 
     /**
      * @param api  source of the game's windows and of the mouse
@@ -75,6 +74,21 @@ final class SweeperWindow {
     }
 
     /**
+     * Forgets the menu icon click of the previous cycle; to be called when a cycle starts.
+     */
+    void startCycle() {
+        this.iconClicked = false;
+    }
+
+    /**
+     * @return {@code true} if the window is being opened through its menu icon in this cycle,
+     *         which may take a while as the game creates it first
+     */
+    boolean wasIconClicked() {
+        return this.iconClicked;
+    }
+
+    /**
      * Shows the window; the first time after logging in by a click on its menu icon.
      *
      * <p>After that click the window is left alone until it shows itself. A show request is only
@@ -84,7 +98,7 @@ final class SweeperWindow {
      */
     boolean open() {
         Optional<Gui> gui = this.gui();
-        if (this.iconSettle.isActive()) {
+        if (this.iconClicked) {
             return gui.filter(Gui::isVisible).map(window -> window.setVisible(true)).orElse(false);
         }
         if (gui.isPresent()) {
@@ -96,7 +110,7 @@ final class SweeperWindow {
 
     private void clickIcon(final Point icon) {
         this.mouse.mouseClick(icon);
-        this.iconSettle.activate(ICON_SETTLE_MS);
+        this.iconClicked = true;
     }
 
     /**
