@@ -1,0 +1,195 @@
+package dev.shared.fix3dll.behaviour.orbital_sweeper;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Predicate;
+
+import dev.shared.fix3dll.utils.ScheduleTime;
+
+import eu.darkbot.api.API;
+import eu.darkbot.api.managers.BotAPI;
+
+/**
+ * Decides when the module is checked next and keeps the status shown for it.
+ *
+ * <p>A check is due at the earliest of three times:
+ * <ul>
+ *   <li><b>planned</b> from the last module state: shortly after the running upgrade ends, or,
+ *       at the maximum level, when the season ends;</li>
+ *   <li><b>soon</b>: a short wait chosen by the behavior, e.g. a retry or the first check;</li>
+ *   <li><b>gain</b>: shortly after resources that may change the decision were received; each
+ *       new gain replaces the time of the previous one.</li>
+ * </ul>
+ * A time that is not set is {@link #NEVER}. Without a running upgrade nothing is planned, so
+ * the module is only looked at again once enough Quantum Prisms have been received.
+ *
+ * <p>Shared as a singleton between the behavior, which updates it on the bot's main tick, and
+ * the status row of the settings window, which reads it from the UI thread. Everything the UI
+ * thread touches is {@code volatile} or immutable. Nothing is persisted, so several bot
+ * instances with different accounts never see each other's state.
+ */
+public final class SweeperSchedule implements API.Singleton {
+    private static final long NEVER = Long.MAX_VALUE;
+
+    private final BotAPI bot;
+    /** Status row lines for the last module state; immutable, empty until the first check. */
+    private volatile List<String> state = List.of();
+    private volatile long plannedAt = NEVER;
+    /** Zero at first, so that the first check is due as soon as the bot runs. */
+    private volatile long soonAt;
+    private volatile long gainAt = NEVER;
+
+    // Main thread only
+    private Optional<SweeperSnapshot> last = Optional.empty();
+    /** Units of the currency the last state waits for, received since it was read. */
+    private int received;
+    /** Arrival time of the gain that set {@link #gainAt}. */
+    private long gainArrivedAt;
+
+    public SweeperSchedule(final BotAPI bot) {
+        this.bot = bot;
+    }
+
+    /**
+     * @return {@code true} if a check is due
+     */
+    boolean isDue() {
+        return System.currentTimeMillis() >= this.nextCheckAt();
+    }
+
+    /**
+     * Sets the short wait until the next check.
+     * @param delayMs time from now, in milliseconds; zero makes a check due at once
+     */
+    void checkIn(final long delayMs) {
+        this.soonAt = System.currentTimeMillis() + delayMs;
+    }
+
+    /**
+     * Called when a cycle starts: the times that made it due are used up, a later one stays.
+     */
+    void startCycle() {
+        long now = System.currentTimeMillis();
+        this.soonAt = NEVER;
+        if (this.plannedAt <= now) {
+            this.plannedAt = NEVER;
+        }
+        if (this.gainAt <= now) {
+            this.gainAt = NEVER;
+        }
+    }
+
+    /**
+     * Plans the next check from the state a cycle ended with: shortly after the running upgrade
+     * ends. Without a running upgrade nothing is planned and gains decide.
+     * @param snapshot the module state the cycle ended with
+     */
+    void planAfter(final SweeperSnapshot snapshot) {
+        this.remember(snapshot, snapshot.isBuilding() ? ScheduleTime.randomInMinuteAfter(snapshot.endsAt()) : NEVER);
+    }
+
+    /**
+     * Plans the next check for shortly after the Trinity Pass season ends and the module is
+     * reset; meant for the maximum level, where nothing can be done before that.
+     * @param snapshot         the module state the cycle ended with
+     * @param msUntilSeasonEnd time until the season ends, in milliseconds
+     */
+    void planSeasonEnd(final SweeperSnapshot snapshot, final long msUntilSeasonEnd) {
+        this.remember(snapshot, ScheduleTime.randomInMinuteAfter(System.currentTimeMillis() + msUntilSeasonEnd));
+    }
+
+    /**
+     * Keeps the state a cycle ended with. Gains already contained in it are forgotten; one that
+     * arrived while the cycle ran may not be, so its check stays, which costs at most one more look.
+     */
+    private void remember(final SweeperSnapshot snapshot, final long checkAt) {
+        this.plannedAt = checkAt;
+        if (this.gainArrivedAt <= snapshot.receivedAt()) {
+            this.gainAt = NEVER;
+        }
+        this.received = 0;
+        this.last = Optional.of(snapshot);
+        this.publishState();
+    }
+
+    /**
+     * Counts Quantum Prisms received while the module waits for an upgrade, and asks for a check
+     * once they are expected to cover its price.
+     * @param amount number received
+     * @param at     epoch milliseconds at which they were received
+     * @return a line for the log if they were counted, empty if they do not matter now
+     */
+    Optional<String> addPrisms(final int amount, final long at) {
+        return this.add(SweeperSnapshot::awaitsUpgrade, "Quantum Prisms", amount, at);
+    }
+
+    /**
+     * Counts Xyralith received while an upgrade runs, and asks for a check once it is expected to
+     * cover the last known skip price. That price only drops over time, so the current one is
+     * then covered as well.
+     * @param amount number received
+     * @param at     epoch milliseconds at which it was received
+     * @return a line for the log if it was counted, empty if it does not matter now
+     */
+    Optional<String> addXyralith(final int amount, final long at) {
+        return this.add(SweeperSnapshot::isBuilding, "Xyralith", amount, at);
+    }
+
+    /**
+     * Counts a gain of the currency the last state waits for. A check is asked for once the
+     * expected balance covers the last known price.
+     */
+    // TODO: deferring gain checks while in a Trinity Trials arena (map ids 499-508) could save window openings during a run
+    private Optional<String> add(final Predicate<SweeperSnapshot> waitsForIt,
+                                 final String currency,
+                                 final int amount,
+                                 final long at) {
+        Optional<SweeperSnapshot> waiting = this.last.filter(waitsForIt);
+        if (waiting.isEmpty()) {
+            return Optional.empty();
+        }
+        this.received += amount;
+        boolean enough = waiting.get().isAffordableWith(this.received);
+        if (enough) {
+            this.requestCheck(at);
+        }
+        this.publishState();
+        return Optional.of("received " + amount + " " + currency + ", " + waiting.get().progressWith(this.received)
+                + " at the last reading" + (enough ? " - next check " + this.describeNextCheck() : " - waiting for more"));
+    }
+
+    private void requestCheck(final long at) {
+        this.gainAt = ScheduleTime.randomInMinuteAfter(at);
+        this.gainArrivedAt = at;
+    }
+
+    private void publishState() {
+        this.state = this.last.map(snapshot -> snapshot.statusLines(this.received)).orElse(List.of());
+    }
+
+    private long nextCheckAt() {
+        return Math.min(this.plannedAt, Math.min(this.soonAt, this.gainAt));
+    }
+
+    /**
+     * @return the module state as of the last completed check, one short line per entry
+     */
+    public List<String> describeState() {
+        return this.state;
+    }
+
+    /**
+     * @return an approximate clock time, {@code "now"} if the check is due, what the check waits
+     *         for if no time is set, or a hint that checks only run while the bot is running
+     */
+    public String describeNextCheck() {
+        long at = this.nextCheckAt();
+        if (!this.bot.isRunning()) {
+            return "when the bot is started";
+        }
+        if (at == NEVER) {
+            return "when resources are received";
+        }
+        return at <= System.currentTimeMillis() ? "now" : "~" + ScheduleTime.roundedUp(at);
+    }
+}

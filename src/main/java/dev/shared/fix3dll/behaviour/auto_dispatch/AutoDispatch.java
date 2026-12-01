@@ -8,21 +8,23 @@ import java.util.List;
 import java.util.Optional;
 
 import dev.shared.fix3dll.behaviour.auto_dispatch.config.AutoDispatchConfig;
-import dev.shared.utils.CaptchaBoxDetector;
-import dev.shared.utils.TemporalModuleDetector;
+import dev.shared.fix3dll.utils.StartConditions;
+import dev.shared.fix3dll.utils.WindowGuard;
+import dev.shared.fix3dll.utils.WindowSession;
 
 import eu.darkbot.api.PluginAPI;
 import eu.darkbot.api.config.ConfigSetting;
 import eu.darkbot.api.extensions.Behavior;
 import eu.darkbot.api.extensions.Configurable;
 import eu.darkbot.api.extensions.Feature;
+import eu.darkbot.api.extensions.Installable;
 import eu.darkbot.api.managers.BotAPI;
 import eu.darkbot.api.managers.DispatchAPI;
 import eu.darkbot.api.managers.DispatchAPI.Retriever;
-import eu.darkbot.api.managers.EntitiesAPI;
 import eu.darkbot.api.managers.GameScreenAPI;
 import eu.darkbot.api.managers.HeroAPI;
 import eu.darkbot.api.managers.StatsAPI;
+import eu.darkbot.util.TimeUtils;
 import eu.darkbot.util.Timer;
 
 /**
@@ -60,7 +62,7 @@ import eu.darkbot.util.Timer;
  * because it reads game data owned by that thread and clicks inside the game client.
  */
 @Feature(name = "Auto Dispatch", description = "Collects finished retrievers and keeps the chosen ones running.")
-public final class AutoDispatch implements Behavior, Configurable<AutoDispatchConfig> {
+public final class AutoDispatch implements Behavior, Configurable<AutoDispatchConfig>, Installable {
     private static final String LOG_PREFIX = "AutoDispatch: ";
     private static final long FIRST_CHECK_MS = 5_000L;
     /**
@@ -69,7 +71,7 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
      * an attempt at either was concluded as failed; the attempts are limited, so the cycle
      * still ends.
      */
-    private static final long STALL_TIMEOUT_MS = 60_000L;
+    private static final long STALL_TIMEOUT_MS = TimeUtils.MINUTE;
     private static final long SETUP_CHECK_MS = 1_000L;
     /**
      * Pause between two steps of a cycle while everything works. Each failed attempt at the
@@ -79,8 +81,7 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private static final long STEP_DELAY_MS = 1_000L;
     /** A click counts as failed if the game has not reacted after this many step delays. */
     private static final int VERIFY_STEPS = 3;
-    private static final long MINUTE_MS = 60_000L;
-    private static final long RETRY_PAUSE_MS = 60_000L;
+    private static final long RETRY_PAUSE_MS = TimeUtils.MINUTE;
     /** Attempts at one collect or one hire before it is given up for this cycle. */
     private static final int MAX_ATTEMPTS = 3;
     /** Steps to wait for the game to register a row click before going on regardless. */
@@ -89,17 +90,22 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private static final int VISIBLE_ROWS = 6;
     /** Upper bound of scroll rounds spent on bringing one retriever into view. */
     private static final int MAX_SCROLLS = 6;
-    /** Attempts at closing the window after a cycle was cut short before giving up. */
-    private static final int MAX_CLOSE_TRIES = 10;
     private static final int REMEMBERED_HIRES = 5;
+    /** Dialogs that belong to the dispatch window. */
+    private static final List<String> OWN_DIALOGS = List.of(
+            "popup_generic_icon", "popup_generic_icon_ok", "dispatch_popup_reward_list"
+    );
+    /** Windows other features work in: logout countdown, galaxy gate spinner, assembly. */
+    private static final List<String> BUSY_WINDOWS = List.of("logout", "ggBuilder", "assembly");
 
     private final BotAPI bot;
     private final HeroAPI hero;
-    private final EntitiesAPI entities;
     private final StatsAPI stats;
     private final DispatchAPI dispatch;
     private final DispatchWindow window;
     private final WindowGuard guard;
+    private final WindowSession session;
+    private final StartConditions startConditions;
     private final HirePlanner planner = new HirePlanner();
     private final Deque<String> recentHires = new ArrayDeque<>();
     private final DispatchSchedule schedule;
@@ -117,7 +123,6 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private int pendingId;
     private boolean rewardPopupExpected;
     private String lastSetup = "";
-    private String lastBlocker;
     private int expectedCount;
     /** Rows of the in-progress list before this index are left alone for the rest of the cycle. */
     private int skippedRows;
@@ -140,19 +145,17 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private int rowsPerNotch = 1;
     private int collected;
     private int hired;
-    /** Set when the window still has to be closed although no cycle is running. */
-    private boolean closePending;
-    private int closeTries;
     private boolean wasRunning;
 
     public AutoDispatch(final PluginAPI api) {
         this.bot = api.requireAPI(BotAPI.class);
         this.hero = api.requireAPI(HeroAPI.class);
-        this.entities = api.requireAPI(EntitiesAPI.class);
         this.stats = api.requireAPI(StatsAPI.class);
         this.dispatch = api.requireAPI(DispatchAPI.class);
         this.window = new DispatchWindow(api);
-        this.guard = new WindowGuard(api.requireAPI(GameScreenAPI.class));
+        this.guard = new WindowGuard(api.requireAPI(GameScreenAPI.class), "dispatch", OWN_DIALOGS, BUSY_WINDOWS);
+        this.session = new WindowSession(api, this, this::closeStep, this::log);
+        this.startConditions = new StartConditions(api, this.guard, this, this::log);
         this.schedule = api.requireInstance(DispatchSchedule.class);
         this.nextCycle.activate(FIRST_CHECK_MS);
     }
@@ -163,11 +166,27 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     }
 
     /**
+     * Nothing to set up; everything is prepared in the constructor.
+     */
+    @Override
+    public void install(final PluginAPI api) {
+        // Required by Installable, which is implemented for uninstall() only
+    }
+
+    /**
+     * Called by the bot when the feature is unloaded; the window lock must not outlive it.
+     */
+    @Override
+    public void uninstall() {
+        this.session.release();
+    }
+
+    /**
      * Runs on the bot's main tick while the bot is running and the ship is ready.
      */
     @Override
     public void onTickBehavior() {
-        this.finishClosing();
+        this.session.tick(this.state != DispatchState.IDLE);
         if (this.config == null || !this.config.enabled) {
             this.stopQuietly();
             return;
@@ -177,7 +196,7 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
             this.nextCycle.activate(FIRST_CHECK_MS);
         }
         if (this.state == DispatchState.IDLE) {
-            if (!this.closePending) {
+            if (this.session.isIdle()) {
                 this.tickIdle();
             }
         } else if (this.isUnsafe()) {
@@ -199,7 +218,7 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
      */
     @Override
     public void onStoppedBehavior() {
-        this.finishClosing();
+        this.session.tick(this.state != DispatchState.IDLE);
         if (this.config == null || !this.config.enabled) {
             this.stopQuietly();
         } else if (!this.bot.isRunning()) {
@@ -219,9 +238,18 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
      * without restarting the bot.
      */
     private void tickIdle() {
-        if ((this.nextCycle.isInactive() || this.setupChanged()) && this.canStart()) {
+        if ((this.nextCycle.isInactive() || this.setupChanged()) && this.mayStart()) {
             this.begin();
         }
+    }
+
+    /**
+     * The common start conditions plus the feature's own: optionally, not inside a galaxy gate.
+     */
+    private boolean mayStart() {
+        return this.config.onlyOutsideGg && this.hero.getMap().isGG()
+                ? this.startConditions.waitFor("inside a galaxy gate")
+                : this.startConditions.allow();
     }
 
     /**
@@ -235,32 +263,18 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     }
 
     /**
-     * Starts closing the dispatch window outside of a cycle.
-     *
-     * <p>A single close request is not enough: the game ignores it while an animation is
-     * playing, and an open dialog has to go first. The request is therefore repeated by
-     * {@link #finishClosing()} on the following ticks until the window is gone.
+     * Starts closing the dispatch window outside a cycle; see {@link WindowSession}.
      */
     private void leaveWindow() {
-        this.closePending = true;
-        this.closeTries = 0;
+        this.session.leave();
     }
 
     /**
-     * Continues closing the window after a cycle was cut short. Runs on stopped ticks as well,
-     * because the bot itself only tidies up game windows while it is running.
+     * One attempt at closing the window after a cycle was cut short: an open dialog goes first.
+     * @return {@code true} once the window is closed
      */
-    private void finishClosing() {
-        if (!this.closePending || this.state != DispatchState.IDLE || this.stepDelay.isActive()) {
-            return;
-        }
-        this.stepDelay.activate(STEP_DELAY_MS);
-        if (++this.closeTries > MAX_CLOSE_TRIES) {
-            this.closePending = false;
-            this.log("could not close the dispatch window");
-        } else if (!this.closeOpenDialog()) {
-            this.closePending = !this.window.close();
-        }
+    private boolean closeStep() {
+        return !this.closeOpenDialog() && this.window.close();
     }
 
     /**
@@ -284,37 +298,7 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
      * Checked for the whole cycle; once it is true nothing more is clicked.
      */
     private boolean isUnsafe() {
-        return !this.hero.isValid() || CaptchaBoxDetector.hasCaptchaBoxes(this.entities);
-    }
-
-    private boolean canStart() {
-        String blocker = this.blocker();
-        if (blocker != null && !blocker.equals(this.lastBlocker)) {
-            this.log("waiting: " + blocker);
-        }
-        this.lastBlocker = blocker;
-        return blocker == null;
-    }
-
-    /**
-     * Names the condition that keeps a cycle from starting.
-     *
-     * <p>The conditions are re-evaluated on every tick while a check is due, so a cycle starts
-     * as soon as the last of them clears; it is not postponed to a later interval.
-     *
-     * @return a short description for the log, or {@code null} if a cycle may start
-     */
-    private String blocker() {
-        if (this.isUnsafe()) {
-            return "hero not ready or captcha present";
-        } else if (TemporalModuleDetector.using(this.bot).isMapModule()) {
-            return "travelling between maps";
-        } else if (this.config.onlyOutsideGg && this.hero.getMap().isGG()) {
-            return "inside a galaxy gate";
-        } else if (this.guard.isBusy()) {
-            return "another window is in use";
-        }
-        return null;
+        return this.startConditions.isUnsafe();
     }
 
     /**
@@ -348,8 +332,11 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
         this.lastSetup = this.setup();
         if (!this.hasWorkNow()) {
             if (this.nextCycle.isInactive()) {
-                this.scheduleNext();
+                this.scheduleNext("nothing to do");
             }
+            return;
+        }
+        if (!this.session.claim()) {
             return;
         }
         this.pending = null;
@@ -374,10 +361,10 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
      * both here keeps the individual steps free of that concern.
      */
     private void step() {
-        String cover = this.state == DispatchState.OPENING ? null : this.guard.coveredBy();
-        if (cover != null) {
+        Optional<String> cover = this.state == DispatchState.OPENING ? Optional.empty() : this.guard.coveredBy();
+        if (cover.isPresent()) {
             this.leaveWindow();
-            this.finish(cover + " opened on top");
+            this.endCycle(cover.get() + " opened on top");
             this.retrySoon();
             return;
         }
@@ -819,33 +806,44 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
                     + this.hireAttempts + " of " + MAX_ATTEMPTS);
         } else {
             this.hireAttempts = 0;
-            this.planner.pause(this.pendingName, this.config.fallbackInterval * MINUTE_MS);
+            this.planner.pause(this.pendingName, this.config.fallbackInterval * TimeUtils.MINUTE);
             this.log("hire of " + this.pendingName + " failed (" + reason + ") " + MAX_ATTEMPTS
                     + " times, leaving it for " + this.config.fallbackInterval + " min");
         }
         this.state = DispatchState.SELECTING;
     }
 
+    /**
+     * Ends the running cycle and schedules the next check as usual.
+     */
     private void finish(final String reason) {
+        this.endCycle(reason);
+        this.scheduleNext("cycle finished");
+    }
+
+    /**
+     * Ends the running cycle without scheduling anything; the caller decides when to look again.
+     */
+    private void endCycle(final String reason) {
         this.log(reason + " - this cycle: collected " + this.collected + ", hired " + this.hired
                 + " | now running " + this.dispatch.getInProgressRetrievers().size()
                 + ", free slots " + this.dispatch.getAvailableSlots());
         this.state = DispatchState.IDLE;
-        this.scheduleNext();
     }
 
     /**
      * Arms the timer for the next cycle. The timing itself is decided by
      * {@link DispatchSchedule#scheduleNextCheck}; this only supplies what the decision depends on.
+     * @param reason why the next check is scheduled now, for the log
      */
-    private void scheduleNext() {
+    private void scheduleNext(final String reason) {
         long delay = this.schedule.scheduleNextCheck(
-                this.config.fallbackInterval * MINUTE_MS,
+                this.config.fallbackInterval * TimeUtils.MINUTE,
                 this.hasUnfilledSlot(),
                 this.planner.msUntilRetry());
         this.nextCycle.activate(delay);
         this.lastSetup = this.setup();
-        this.log("next check in " + delay / MINUTE_MS + " min");
+        this.log(reason + " - next check in " + delay / TimeUtils.MINUTE + " min");
     }
 
     /**
@@ -855,6 +853,8 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     private void retrySoon() {
         this.nextCycle.activate(RETRY_PAUSE_MS);
         this.schedule.setNextCheckIn(RETRY_PAUSE_MS);
+        this.lastSetup = this.setup();
+        this.log("retrying - next check in " + RETRY_PAUSE_MS / TimeUtils.MINUTE + " min");
     }
 
     /**
