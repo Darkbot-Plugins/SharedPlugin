@@ -46,8 +46,6 @@ public final class SweeperSchedule implements API.Singleton {
     private Optional<SweeperSnapshot> last = Optional.empty();
     /** Units of the currency the last state waits for, received since it was read. */
     private int received;
-    /** Arrival time of the gain that set {@link #gainAt}. */
-    private long gainArrivedAt;
 
     public SweeperSchedule(final BotAPI bot) {
         this.bot = bot;
@@ -104,15 +102,13 @@ public final class SweeperSchedule implements API.Singleton {
     }
 
     /**
-     * Keeps the state a cycle ended with. Gains already contained in it are forgotten; one that
-     * arrived while the cycle ran may not be, so its check stays, which costs at most one more look.
+     * Keeps the state a cycle ended with. Gains from before the cycle are contained in it, so the
+     * check they asked for is dropped; the behavior counts gains from during the cycle afterwards.
      */
     private void remember(final SweeperSnapshot snapshot, final long checkAt) {
         this.plannedAt = checkAt;
         this.checkOnReload = false;
-        if (this.gainArrivedAt <= snapshot.receivedAt()) {
-            this.gainAt = NEVER;
-        }
+        this.gainAt = NEVER;
         this.received = 0;
         this.last = Optional.of(snapshot);
         this.publishState();
@@ -166,7 +162,6 @@ public final class SweeperSchedule implements API.Singleton {
 
     private void requestCheck(final long at) {
         this.gainAt = ScheduleTime.randomInMinuteAfter(at);
-        this.gainArrivedAt = at;
     }
 
     private void publishState() {

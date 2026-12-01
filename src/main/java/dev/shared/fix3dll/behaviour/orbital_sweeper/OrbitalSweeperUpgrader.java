@@ -1,5 +1,6 @@
 package dev.shared.fix3dll.behaviour.orbital_sweeper;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -88,6 +89,12 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private boolean wasRunning;
     /** Set while the feature is switched off, and when it is loaded, so that either checks at once. */
     private boolean switchedOff = true;
+    /**
+     * Gains that arrived while a cycle runs, kept until it has read the module; see
+     * {@link #releaseGainsAfter(long)}. Only filled during a cycle and emptied whenever one ends.
+     */
+    private final List<PendingGain> pendingGains = new ArrayList<>();
+    private boolean collectingGains;
 
     public OrbitalSweeperUpgrader(final PluginAPI api) {
         GameScreenAPI screen = api.requireAPI(GameScreenAPI.class);
@@ -247,22 +254,77 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         this.useXyralithBefore = this.config.useXyralith;
     }
 
+    /**
+     * Called by {@link SweeperGainLog} for every Quantum Prism line it recognizes.
+     */
     private void onPrisms(final int amount, final long at) {
+        this.receive(this::applyPrisms, amount, at);
+    }
+
+    /**
+     * Called by {@link SweeperGainLog} for every Xyralith line it recognizes.
+     */
+    private void onXyralith(final int amount, final long at) {
+        this.receive(this::applyXyralith, amount, at);
+    }
+
+    /**
+     * Applies a gain now, or keeps it back while a cycle runs, as the state it would be applied to
+     * may be about to change.
+     */
+    private void receive(final SweeperGainLog.Gain apply, final int amount, final long at) {
+        if (this.collectingGains) {
+            this.pendingGains.add(new PendingGain(apply, amount, at));
+        } else {
+            apply.received(amount, at);
+        }
+    }
+
+    /**
+     * Applies Quantum Prisms to the schedule, which compares them with the price last read, and logs the outcome.
+     */
+    private void applyPrisms(final int amount, final long at) {
         this.schedule.addPrisms(amount, at).ifPresent(this::log);
     }
 
     /**
-     * Xyralith only matters if it may be spent.
+     * Applies Xyralith to the schedule like {@link #applyPrisms(int, long)}; only while skipping
+     * is enabled, as it is not spent otherwise.
      */
-    private void onXyralith(final int amount, final long at) {
+    private void applyXyralith(final int amount, final long at) {
         if (this.isEnabled() && this.config.useXyralith) {
             this.schedule.addXyralith(amount, at).ifPresent(this::log);
         }
     }
 
+    /**
+     * Applies the gains kept back during a cycle that arrived after the message it read, to the
+     * state it planned with; the earlier ones are contained in that message already.
+     * @param readAt epoch milliseconds at which the message the cycle read arrived
+     */
+    private void releaseGainsAfter(final long readAt) {
+        this.collectingGains = false;
+        for (PendingGain gain : this.pendingGains) {
+            if (gain.at > readAt) {
+                gain.apply.received(gain.amount, gain.at);
+            }
+        }
+        this.pendingGains.clear();
+    }
+
+    /**
+     * Applies all gains kept back during a cycle that ended without reading the module, to the
+     * state from before it.
+     */
+    private void releaseAllGains() {
+        this.releaseGainsAfter(Long.MIN_VALUE);
+    }
+
     private void begin() {
         if (this.session.claim()) {
             this.schedule.startCycle();
+            this.pendingGains.clear();
+            this.collectingGains = true;
             this.reader.refresh();
             this.awaitedAfter = this.reader.messageAddress();
             this.cycleTimeout.activate(STALL_TIMEOUT_MS);
@@ -428,6 +490,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         } else {
             this.schedule.planAfter(snapshot);
         }
+        this.releaseGainsAfter(snapshot.receivedAt());
         this.plannedReason = snapshot.describe();
         this.state = SweeperState.CLOSING;
     }
@@ -461,6 +524,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private void endCycle(final String reason) {
         this.log("cycle ended: " + reason);
         this.state = SweeperState.IDLE;
+        this.releaseAllGains();
     }
 
     private void retrySoon(final String reason) {
@@ -476,6 +540,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         if (this.state != SweeperState.IDLE) {
             this.leaveWindow();
             this.state = SweeperState.IDLE;
+            this.releaseAllGains();
         }
         this.wasRunning = false;
         this.switchedOff = true;
@@ -490,5 +555,18 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
 
     private void log(final String message) {
         System.out.println(LOG_PREFIX + message);
+    }
+
+    /** A gain kept back while a cycle runs. */
+    private static final class PendingGain {
+        private final SweeperGainLog.Gain apply;
+        private final int amount;
+        private final long at;
+
+        private PendingGain(final SweeperGainLog.Gain apply, final int amount, final long at) {
+            this.apply = apply;
+            this.amount = amount;
+            this.at = at;
+        }
     }
 }
