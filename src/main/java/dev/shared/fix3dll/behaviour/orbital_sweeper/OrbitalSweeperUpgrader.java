@@ -47,10 +47,13 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private static final int NO_MAP_ID = -1;
     private static final long STALL_TIMEOUT_MS = TimeUtils.MINUTE;
     private static final long STEP_DELAY_MS = 1_000L;
-    /** Time the server has to answer the opening of the window or a click. */
+    /** Time the server has to answer: the module data after the tab was clicked, or a click. */
     private static final long VERIFY_MS = 10_000L;
     private static final long RETRY_PAUSE_MS = TimeUtils.MINUTE;
-    /** Failed cycles in a row before the feature falls back to its regular schedule. */
+    /**
+     * Failed cycles in a row before the feature stops retrying on a timer and takes the module
+     * state as unknown; from then on, each resource gain or game reload brings a single try.
+     */
     private static final int MAX_FAILED_CYCLES = 3;
     /** Windows other features work in: logout countdown, galaxy gate spinner, assembly, gate difficulty. */
     private static final List<String> BUSY_WINDOWS = List.of(
@@ -95,6 +98,8 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
      */
     private final List<PendingGain> pendingGains = new ArrayList<>();
     private boolean collectingGains;
+    /** Whether the tab was clicked a second time in the running cycle; see {@link #noModuleData()}. */
+    private boolean tabClickedAgain;
 
     public OrbitalSweeperUpgrader(final PluginAPI api) {
         GameScreenAPI screen = api.requireAPI(GameScreenAPI.class);
@@ -324,6 +329,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         if (this.session.claim()) {
             this.schedule.startCycle();
             this.window.startCycle();
+            this.tabClickedAgain = false;
             this.pendingGains.clear();
             this.collectingGains = true;
             this.reader.refresh();
@@ -359,15 +365,12 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Opened through DarkBot, the window has to show up within {@link #VERIFY_MS}. Opened through
-     * its menu icon, the game creates it first, which may take longer; the stall timeout bounds
-     * that wait instead.
+     * Waits for the window to show up, which may take a while when the game creates it first;
+     * the stall timeout bounds that wait.
      */
     private void handleOpening() {
         if (this.window.open()) {
             this.state = SweeperState.SHOWING_TAB;
-        } else if (this.verify.isInactive() && !this.window.wasIconClicked()) {
-            this.abort("the Trinity Trials window did not open");
         }
     }
 
@@ -381,9 +384,23 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         if (this.settledMessage().isPresent()) {
             this.state = SweeperState.DECIDING;
         } else if (this.verify.isInactive()) {
-            this.abort(this.reader.messageAddress() == this.awaitedAfter
-                    ? "the game sent no module data after opening the window"
-                    : "the module data could not be used");
+            this.noModuleData();
+        }
+    }
+
+    /**
+     * The module data only comes once the tab is shown, and a click on the tab is lost while the
+     * window is still loading its content, so the tab is clicked once more before giving up.
+     * Data that came but cannot be used is not worth another try.
+     */
+    private void noModuleData() {
+        if (this.reader.messageAddress() != this.awaitedAfter) {
+            this.giveUp("the module data could not be used");
+        } else if (!this.tabClickedAgain) {
+            this.tabClickedAgain = true;
+            this.state = SweeperState.SHOWING_TAB;
+        } else {
+            this.abort("the game sent no module data after opening the window");
         }
     }
 
@@ -393,8 +410,12 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
      */
     private void handleDeciding() {
         Optional<SweeperSnapshot> read = this.reader.read();
-        if (read.isEmpty() || read.get().message() == this.lastClicked) {
-            this.abort(read.isEmpty() ? "could not read the module state" : "no new module data since the last click");
+        if (read.isEmpty()) {
+            this.giveUp("could not read the module state");
+            return;
+        }
+        if (read.get().message() == this.lastClicked) {
+            this.abort("no new module data since the last click");
             return;
         }
         SweeperSnapshot snapshot = read.get();
@@ -502,8 +523,9 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Ends the running cycle because something went wrong, closes the window and retries soon;
-     * after {@link #MAX_FAILED_CYCLES} failures in a row the regular schedule applies again.
+     * Ends the running cycle because its outcome is unclear, closes the window and retries soon
+     * with a fresh reading. After {@link #MAX_FAILED_CYCLES} failures in a row, counted until a
+     * cycle succeeds, the module state is taken as unknown and each further failure only waits.
      */
     private void abort(final String reason) {
         this.leaveWindow();
@@ -512,9 +534,21 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         if (this.failedCycles < MAX_FAILED_CYCLES) {
             this.retrySoon("attempt " + this.failedCycles + " of " + MAX_FAILED_CYCLES + " failed");
         } else {
-            this.failedCycles = 0;
-            this.log(MAX_FAILED_CYCLES + " cycles failed in a row - next check " + this.schedule.describeNextCheck());
+            this.schedule.forgetState();
+            this.log(this.failedCycles + " cycles failed in a row, module state unknown - next check "
+                    + this.schedule.describeNextCheck());
         }
+    }
+
+    /**
+     * Ends the running cycle on data that cannot be used, which another try a minute later would
+     * not change, e.g. after a game update moved a field. The module state is taken as unknown.
+     */
+    private void giveUp(final String reason) {
+        this.leaveWindow();
+        this.endCycle(reason);
+        this.schedule.forgetState();
+        this.log("module state unknown - next check " + this.schedule.describeNextCheck());
     }
 
     /**

@@ -81,14 +81,6 @@ final class SweeperWindow {
     }
 
     /**
-     * @return {@code true} if the window is being opened through its menu icon in this cycle,
-     *         which may take a while as the game creates it first
-     */
-    boolean wasIconClicked() {
-        return this.iconClicked;
-    }
-
-    /**
      * Shows the window; the first time after logging in by a click on its menu icon.
      *
      * <p>After that click the window is left alone until it shows itself. A show request is only
