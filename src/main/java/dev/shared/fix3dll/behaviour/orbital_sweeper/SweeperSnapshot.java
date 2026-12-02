@@ -132,10 +132,10 @@ final class SweeperSnapshot {
 
     /**
      * @param received units of the current currency received since this message
-     * @return the expected balance against the price, e.g. {@code "33 of 40"}
+     * @return the price against the balance read and what was received since, e.g. {@code "9/1 (+3 received)"}
      */
     String progressWith(final int received) {
-        return (this.owned + received) + " of " + this.price;
+        return this.price + "/" + this.owned + " (+" + received + " received)";
     }
 
     /**
