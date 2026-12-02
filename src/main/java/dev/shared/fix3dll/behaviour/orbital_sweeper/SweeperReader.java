@@ -82,6 +82,20 @@ final class SweeperReader {
     }
 
     /**
+     * Notes when the latest message was first seen. Called on every tick while a cycle runs, so
+     * that this time lies within a tick of its arrival instead of up to a step later. Does nothing
+     * until the proxy is known, as looking it up reads the game's registry.
+     */
+    void noteLatest() {
+        if (this.proxy != 0) {
+            long message = this.messageAddress();
+            if (message != 0) {
+                this.noteArrival(message);
+            }
+        }
+    }
+
+    /**
      * @return the state as of the latest message, or empty if there is none or it does not make
      *         sense, in which case nothing should be clicked; the reason for the latter is logged
      */

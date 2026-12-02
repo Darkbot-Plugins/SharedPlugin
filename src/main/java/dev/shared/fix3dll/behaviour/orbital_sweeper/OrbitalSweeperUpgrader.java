@@ -96,7 +96,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private boolean switchedOff = true;
     /**
      * Gains that arrived while a cycle runs, kept until it has read the module; see
-     * {@link #releaseGainsAfter(long)}. Only filled during a cycle and emptied whenever one ends.
+     * {@link #releaseGainsSince(long)}. Only filled during a cycle and emptied whenever one ends.
      */
     private final List<PendingGain> pendingGains = new ArrayList<>();
     private boolean collectingGains;
@@ -224,6 +224,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     private void tickCycle() {
+        this.reader.noteLatest();
         if (this.startConditions.isUnsafe()) {
             this.interrupt("hero invalid or captcha present");
         } else if (this.cycleTimeout.isInactive()) {
@@ -309,14 +310,16 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Applies the gains kept back during a cycle that arrived after the message it read, to the
-     * state it planned with; the earlier ones are contained in that message already.
-     * @param readAt epoch milliseconds at which the message the cycle read arrived
+     * Applies the gains kept back during a cycle that arrived since the message it read, to the
+     * state it planned with; the earlier ones are contained in that message already. A gain seen
+     * in the same tick as the message cannot be told apart and is applied, which may count it
+     * twice but never loses it.
+     * @param readAt epoch milliseconds at which the message the cycle read was first seen
      */
-    private void releaseGainsAfter(final long readAt) {
+    private void releaseGainsSince(final long readAt) {
         this.collectingGains = false;
         for (PendingGain gain : this.pendingGains) {
-            if (gain.at > readAt) {
+            if (gain.at >= readAt) {
                 gain.apply.received(gain.amount, gain.at);
             }
         }
@@ -328,7 +331,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
      * state from before it.
      */
     private void releaseAllGains() {
-        this.releaseGainsAfter(Long.MIN_VALUE);
+        this.releaseGainsSince(Long.MIN_VALUE);
     }
 
     private void begin() {
@@ -524,7 +527,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         } else {
             this.schedule.planAfter(snapshot);
         }
-        this.releaseGainsAfter(snapshot.receivedAt());
+        this.releaseGainsSince(snapshot.receivedAt());
         this.plannedReason = snapshot.describe();
         this.state = SweeperState.CLOSING;
     }
