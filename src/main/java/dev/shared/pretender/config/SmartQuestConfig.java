@@ -1,35 +1,13 @@
 package dev.shared.pretender.config;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-
 import eu.darkbot.api.config.annotations.Configuration;
 import eu.darkbot.api.config.annotations.Dropdown;
 import eu.darkbot.api.config.annotations.Number;
 import eu.darkbot.api.config.annotations.Option;
-import eu.darkbot.api.managers.ConfigAPI;
 import eu.darkbot.shared.config.ProfileNames;
 
 @Configuration("pretender.smart_quest")
 public class SmartQuestConfig {
-
-    public static class ProfileOptions extends ProfileNames {
-        public ProfileOptions(ConfigAPI api) {
-            super(api);
-        }
-
-        @Override
-        public Collection<String> options() {
-            List<String> list = new ArrayList<>();
-            list.add(null);
-            Collection<String> parent = super.options();
-            if (parent != null) {
-                list.addAll(parent);
-            }
-            return list;
-        }
-    }
 
     @Option("pretender.smart_quest.safety")
     public SafetyConfig safety = new SafetyConfig();
@@ -67,7 +45,7 @@ public class SmartQuestConfig {
         public boolean switchWhenDone = true;
 
         @Option("pretender.smart_quest.other.fallback_profile")
-        @Dropdown(options = ProfileOptions.class)
+        @Dropdown(options = ProfileNames.class)
         public String fallbackProfile = null;
 
         @Option("pretender.smart_quest.other.recheck_seconds")

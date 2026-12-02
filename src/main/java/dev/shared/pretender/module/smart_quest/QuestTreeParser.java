@@ -3,7 +3,6 @@ package dev.shared.pretender.module.smart_quest;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -17,7 +16,7 @@ import eu.darkbot.api.managers.QuestAPI.Requirement.RequirementType;
 
 /**
  * Parses a QuestAPI quest requirement tree in execution order (isEnabled && !isCompleted),
- * inheriting map and avoid-death constraints from parent nodes.
+ * inheriting enabled map and avoid-death constraints from parent nodes.
  */
 public final class QuestTreeParser {
 
@@ -60,7 +59,7 @@ public final class QuestTreeParser {
         if (quest == null || quest.isCompleted()) {
             return new QuestPlan(-1, "", List.of(), true, "Quest completed");
         }
-        SmartQuestConfig cfg = config != null ? config : new SmartQuestConfig();
+        SmartQuestConfig cfg = this.sanitizeConfig(config);
         ParseContext ctx = this.buildRootContext(quest, heroFaction, cfg);
         List<QuestStep> steps = new ArrayList<>();
 
@@ -73,6 +72,20 @@ public final class QuestTreeParser {
         return this.finalizePlan(quest, steps);
     }
 
+    private SmartQuestConfig sanitizeConfig(final SmartQuestConfig config) {
+        SmartQuestConfig cfg = config != null ? config : new SmartQuestConfig();
+        if (cfg.safety == null) {
+            cfg.safety = new SmartQuestConfig.SafetyConfig();
+        }
+        if (cfg.custom == null) {
+            cfg.custom = new SmartQuestConfig.CustomCatalogConfig();
+        }
+        if (cfg.other == null) {
+            cfg.other = new SmartQuestConfig.OtherConfig();
+        }
+        return cfg;
+    }
+
     private ParseContext buildRootContext(
             final QuestAPI.Quest quest,
             final EntityInfo.Faction faction,
@@ -83,7 +96,7 @@ public final class QuestTreeParser {
         List<? extends QuestAPI.Requirement> roots = quest.getRequirements();
         if (roots != null) {
             for (QuestAPI.Requirement req : roots) {
-                if (req == null || req.isCompleted()) {
+                if (req == null || req.isCompleted() || !req.isEnabled()) {
                     continue;
                 }
                 RequirementType type = req.getRequirementType();
@@ -98,15 +111,20 @@ public final class QuestTreeParser {
     }
 
     private QuestPlan finalizePlan(final QuestAPI.Quest quest, final List<QuestStep> steps) {
+        String firstUnsafeReason = null;
+        boolean hasSafeStep = false;
         for (QuestStep step : steps) {
-            if (!step.isSafeAndActionable() && step.getUnsafeReason() != null) {
-                return new QuestPlan(quest.getId(), quest.getTitle(), steps, false, step.getUnsafeReason());
+            if (step.isSafeAndActionable()) {
+                hasSafeStep = true;
+            } else if (firstUnsafeReason == null && step.getUnsafeReason() != null) {
+                firstUnsafeReason = step.getUnsafeReason();
             }
         }
-        if (steps.isEmpty()) {
-            return new QuestPlan(quest.getId(), quest.getTitle(), steps, false, "No supported active objectives");
+        if (hasSafeStep) {
+            return new QuestPlan(quest.getId(), quest.getTitle(), steps, true, null);
         }
-        return new QuestPlan(quest.getId(), quest.getTitle(), steps, true, null);
+        String reason = firstUnsafeReason != null ? firstUnsafeReason : "No supported active objectives";
+        return new QuestPlan(quest.getId(), quest.getTitle(), steps, false, reason);
     }
 
     private void collectSteps(
@@ -161,7 +179,7 @@ public final class QuestTreeParser {
             final List<QuestStep> out
     ) {
         int order = out.size() + 1;
-        if (ctx.cfg.safety.safePveOnly && (PVP_TYPES.contains(type) || this.isPvpText(desc))) {
+        if (ctx.cfg.safety.safePveOnly && PVP_TYPES.contains(type)) {
             out.add(this.unsafeStep(order, desc, "PvP objective skipped in safe PvE mode", avoidDeath));
             return;
         }
@@ -229,16 +247,18 @@ public final class QuestTreeParser {
     ) {
         int order = out.size() + 1;
         Optional<MapNpcCatalog.BoxMatch> boxOpt = this.catalog.matchBoxOrOre(desc, ctx.faction, ctx.cfg.custom.customBoxMaps);
-        String boxType = boxOpt.map(b -> b.boxType).orElse("BONUS_BOX");
-        String defaultMap = boxOpt.map(b -> b.recommendedMap)
-                .orElse(this.catalog.resolveTemplateMap("X-2", ctx.faction));
-        String mapToUse = effectiveMap != null ? effectiveMap : defaultMap;
+        if (boxOpt.isEmpty()) {
+            out.add(this.unsafeStep(order, desc, "Unrecognized collection target: " + desc, avoidDeath));
+            return;
+        }
+        MapNpcCatalog.BoxMatch box = boxOpt.get();
+        String mapToUse = effectiveMap != null ? effectiveMap : box.recommendedMap;
         Optional<String> mapUnsafe = this.checkMap(mapToUse, ctx);
         if (mapUnsafe.isPresent()) {
             out.add(this.unsafeStep(order, desc, mapUnsafe.get(), avoidDeath));
             return;
         }
-        out.add(new QuestStep(order, QuestActionType.COLLECT_BOX, boxType, mapToUse,
+        out.add(new QuestStep(order, QuestActionType.COLLECT_BOX, box.boxType, mapToUse,
                 0, 0, req.getProgress(), req.getGoal(), avoidDeath, desc, null));
     }
 
@@ -300,23 +320,15 @@ public final class QuestTreeParser {
         int order = out.size() + 1;
         if (type == RequirementType.DISTANCE || type == RequirementType.TRAVEL) {
             String mapToUse = effectiveMap != null ? effectiveMap : this.catalog.resolveTemplateMap("X-2", ctx.faction);
-            Optional<String> mapUnsafe = this.checkMap(mapToUse, ctx);
-            if (mapUnsafe.isPresent()) {
-                out.add(this.unsafeStep(order, desc, mapUnsafe.get(), avoidDeath));
-            } else {
-                out.add(new QuestStep(order, QuestActionType.TRAVEL_DISTANCE, "Distance", mapToUse,
-                        0, 0, req.getProgress(), req.getGoal(), avoidDeath, desc, null));
-            }
+            this.addCheckedSimpleStep(order, QuestActionType.TRAVEL_DISTANCE, "Distance", mapToUse, req, desc, avoidDeath, ctx, out);
             return;
         }
         if (type == RequirementType.JUMP) {
-            out.add(new QuestStep(order, QuestActionType.JUMP_PORTAL, "Portal", effectiveMap,
-                    0, 0, req.getProgress(), req.getGoal(), avoidDeath, desc, null));
+            this.addCheckedSimpleStep(order, QuestActionType.JUMP_PORTAL, "Portal", effectiveMap, req, desc, avoidDeath, ctx, out);
             return;
         }
         if (type == RequirementType.TIMER || type == RequirementType.ENDURANCE) {
-            out.add(new QuestStep(order, QuestActionType.WAIT_TIMER, "Timer", effectiveMap,
-                    0, 0, req.getProgress(), req.getGoal(), avoidDeath, desc, null));
+            this.addCheckedSimpleStep(order, QuestActionType.WAIT_TIMER, "Timer", effectiveMap, req, desc, avoidDeath, ctx, out);
             return;
         }
         if (this.catalog.matchNpc(desc, ctx.faction, ctx.cfg.custom.customNpcMaps).isPresent()) {
@@ -328,6 +340,26 @@ public final class QuestTreeParser {
             return;
         }
         out.add(this.unsafeStep(order, desc, "Unsupported objective (" + type + ")", avoidDeath));
+    }
+
+    private void addCheckedSimpleStep(
+            final int order,
+            final QuestActionType actionType,
+            final String label,
+            final String mapToUse,
+            final QuestAPI.Requirement req,
+            final String desc,
+            final boolean avoidDeath,
+            final ParseContext ctx,
+            final List<QuestStep> out
+    ) {
+        Optional<String> mapUnsafe = this.checkMap(mapToUse, ctx);
+        if (mapUnsafe.isPresent()) {
+            out.add(this.unsafeStep(order, desc, mapUnsafe.get(), avoidDeath));
+            return;
+        }
+        out.add(new QuestStep(order, actionType, label, mapToUse,
+                0, 0, req.getProgress(), req.getGoal(), avoidDeath, desc, null));
     }
 
     private Optional<String> checkMap(final String mapShortName, final ParseContext ctx) {
@@ -343,21 +375,6 @@ public final class QuestTreeParser {
     private QuestStep unsafeStep(final int order, final String desc, final String reason, final boolean avoidDeath) {
         return new QuestStep(order, QuestActionType.UNSUPPORTED_OR_UNSAFE, null, null,
                 0, 0, 0, 0, avoidDeath, desc, reason);
-    }
-
-    private boolean isPvpText(final String desc) {
-        if (desc == null || desc.isEmpty()) {
-            return false;
-        }
-        String l = desc.toLowerCase(Locale.ROOT);
-        return l.contains("enemy ship")
-                || l.contains("enemy player")
-                || l.contains("kill player")
-                || l.contains("вражеских корабл")
-                || l.contains("кораблей игроков")
-                || l.contains("игроков вражеской")
-                || l.contains("пилотов")
-                || l.contains("уничтожь игроков");
     }
 
     public Optional<double[]> extractCoordinates(final String text) {

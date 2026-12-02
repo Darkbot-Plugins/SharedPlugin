@@ -20,7 +20,6 @@ import eu.darkbot.api.game.entities.Portal;
 import eu.darkbot.api.game.other.EntityInfo;
 import eu.darkbot.api.game.other.GameMap;
 import eu.darkbot.api.game.other.Location;
-import eu.darkbot.api.managers.BotAPI;
 import eu.darkbot.api.managers.ConfigAPI;
 import eu.darkbot.api.managers.EntitiesAPI;
 import eu.darkbot.api.managers.HeroAPI;
@@ -29,7 +28,7 @@ import eu.darkbot.api.managers.QuestAPI;
 import eu.darkbot.api.managers.StarSystemAPI;
 import eu.darkbot.shared.modules.CollectorModule;
 import eu.darkbot.shared.modules.LootModule;
-import eu.darkbot.shared.modules.MapModule;
+import eu.darkbot.shared.utils.MapTraveler;
 import eu.darkbot.shared.utils.SafetyFinder;
 import eu.darkbot.util.Timer;
 
@@ -41,8 +40,6 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
 
     private static final int TEMP_TARGET_PRIORITY = -50;
 
-    private final PluginAPI api;
-    private final BotAPI bot;
     private final HeroAPI hero;
     private final QuestAPI questApi;
     private final StarSystemAPI starSystem;
@@ -50,10 +47,12 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
     private final MovementAPI movement;
     private final EntitiesAPI entities;
     private final SafetyFinder safety;
+    private final MapTraveler traveler;
     private final LootModule lootModule;
     private final CollectorModule collectorModule;
     private final ConfigSetting<Integer> workingMapSetting;
 
+    private final MapNpcCatalog catalog;
     private final QuestTreeParser parser;
     private final Timer recheckTimer = Timer.get();
     private final Map<String, NpcBackup> modifiedNpcs = new HashMap<>();
@@ -61,13 +60,13 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
 
     private SmartQuestConfig config = new SmartQuestConfig();
     private Integer savedWorkingMap = null;
+    private Integer appliedWorkingMap = null;
     private String activeStepSignature = null;
     private QuestPlan currentPlan = null;
+    private int lastQuestId = -1;
     private String statusText = "Smart Quest: Initializing";
 
     public SmartQuestModule(final PluginAPI api) {
-        this.api = api;
-        this.bot = api.requireAPI(BotAPI.class);
         this.hero = api.requireAPI(HeroAPI.class);
         this.questApi = api.requireAPI(QuestAPI.class);
         this.starSystem = api.requireAPI(StarSystemAPI.class);
@@ -75,15 +74,17 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         this.movement = api.requireAPI(MovementAPI.class);
         this.entities = api.requireAPI(EntitiesAPI.class);
         this.safety = api.requireInstance(SafetyFinder.class);
+        this.traveler = api.requireInstance(MapTraveler.class);
         this.lootModule = api.requireInstance(LootModule.class);
         this.collectorModule = api.requireInstance(CollectorModule.class);
         this.workingMapSetting = this.configApi.requireConfig("general.working_map");
-        this.parser = new QuestTreeParser(new MapNpcCatalog());
+        this.catalog = new MapNpcCatalog();
+        this.parser = new QuestTreeParser(this.catalog);
     }
 
     @Override
     public void setConfig(final ConfigSetting<SmartQuestConfig> setting) {
-        this.config = setting.getValue();
+        this.config = setting != null ? setting.getValue() : null;
     }
 
     @Override
@@ -116,27 +117,32 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
 
     @Override
     public void onTickModule() {
-        if (this.config == null) {
+        if (this.config == null || this.config.other == null || this.config.safety == null) {
             return;
         }
         if (CaptchaBoxDetector.hasCaptchaBoxes(this.entities)) {
             this.statusText = "Smart Quest: Captcha detected";
             return;
         }
-        if (this.currentPlan == null || this.recheckTimer.isInactive()) {
+        if (this.shouldReanalyze()) {
             this.analyzeActiveQuest();
             this.recheckTimer.activate(Math.max(2, this.config.other.recheckSeconds) * 1000L);
         }
         if (this.currentPlan == null || !this.currentPlan.hasActionableStep()) {
-            this.handleNoActionableQuest();
+            this.handleNoActionableQuest(null);
             return;
         }
         QuestStep step = this.currentPlan.getCurrentStep().orElse(null);
         if (step == null) {
-            this.handleNoActionableQuest();
+            this.handleNoActionableQuest(null);
             return;
         }
-        if (this.travelIfNeeded(step)) {
+        TravelState travelState = this.handleTravel(step);
+        if (travelState == TravelState.TRAVELING) {
+            return;
+        }
+        if (travelState == TravelState.UNRESOLVABLE) {
+            this.handleNoActionableQuest("Unresolvable map: " + step.getMapShortName());
             return;
         }
         this.statusText = String.format("Smart Quest [%s] #%d: %s",
@@ -144,40 +150,53 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         this.executeStep(step);
     }
 
-    private void analyzeActiveQuest() {
+    private boolean shouldReanalyze() {
+        if (this.currentPlan == null || this.recheckTimer.isInactive()) {
+            return true;
+        }
+        QuestAPI.Quest active = this.resolveActiveQuest();
+        int activeId = active != null ? active.getId() : -1;
+        return activeId != this.lastQuestId || (active != null && active.isCompleted());
+    }
+
+    private QuestAPI.Quest resolveActiveQuest() {
         QuestAPI.Quest quest = this.questApi.getDisplayedQuest();
         if (quest == null || quest.isCompleted()) {
             quest = this.questApi.getSelectedQuest();
         }
-        if (quest == null || quest.isCompleted()) {
+        return (quest == null || quest.isCompleted()) ? null : quest;
+    }
+
+    private void analyzeActiveQuest() {
+        QuestAPI.Quest quest = this.resolveActiveQuest();
+        if (quest == null) {
             this.currentPlan = null;
+            this.lastQuestId = -1;
             return;
         }
-        EntityInfo.Faction faction = this.hero.getEntityInfo() != null
-                ? this.hero.getEntityInfo().getFaction()
-                : EntityInfo.Faction.MMO;
+        this.lastQuestId = quest.getId();
+        EntityInfo.Faction faction = this.getHeroFaction();
         this.currentPlan = this.parser.parse(quest, faction, this.config);
     }
 
-    private boolean travelIfNeeded(final QuestStep step) {
+    private TravelState handleTravel(final QuestStep step) {
         String mapName = step.getMapShortName();
         if (mapName == null || mapName.isEmpty()) {
-            return false;
+            return TravelState.ON_TARGET;
         }
         Optional<GameMap> targetOpt = this.starSystem.findMap(mapName);
         if (targetOpt.isEmpty()) {
-            return false;
+            return TravelState.UNRESOLVABLE;
         }
         GameMap target = targetOpt.get();
         if (this.hero.getMap() != null && this.hero.getMap().getId() == target.getId()) {
-            return false;
+            return TravelState.ON_TARGET;
         }
         this.setWorkingMapTemporarily(target.getId());
         this.statusText = "Smart Quest: Traveling to " + target.getShortName();
-        MapModule mapModule = this.api.requireInstance(MapModule.class);
-        mapModule.setTarget(target);
-        this.bot.setModule(mapModule);
-        return true;
+        this.traveler.setTarget(target);
+        this.traveler.tick();
+        return TravelState.TRAVELING;
     }
 
     private void executeStep(final QuestStep step) {
@@ -203,7 +222,7 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
                 this.moveToCoordinates(step);
                 break;
             case JUMP_PORTAL:
-                this.jumpNearestPortal();
+                this.jumpSafePortal();
                 break;
             case VISIT_MAP:
             case TRAVEL_DISTANCE:
@@ -211,7 +230,7 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
                 this.roamSafely();
                 break;
             default:
-                this.handleNoActionableQuest();
+                this.handleNoActionableQuest(null);
                 break;
         }
     }
@@ -229,21 +248,45 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         }
     }
 
-    private void jumpNearestPortal() {
+    private void jumpSafePortal() {
         if (!this.safety.tick()) {
             return;
         }
-        Portal nearest = this.entities.getPortals().stream()
+        EntityInfo.Faction faction = this.getHeroFaction();
+        Portal safePortal = this.entities.getPortals().stream()
+                .filter(p -> this.isPortalDestinationSafe(p, faction))
                 .min(Comparator.comparingDouble(this.hero::distanceTo))
                 .orElse(null);
-        if (nearest == null) {
+        if (safePortal == null) {
+            this.handleNoActionableQuest("No safe portal available");
             return;
         }
-        if (this.hero.distanceTo(nearest) > 200) {
-            this.movement.moveTo(nearest);
+        if (this.hero.distanceTo(safePortal) > 200) {
+            this.movement.moveTo(safePortal);
         } else {
-            this.movement.jumpPortal(nearest);
+            this.movement.jumpPortal(safePortal);
         }
+    }
+
+    private boolean isPortalDestinationSafe(final Portal portal, final EntityInfo.Faction faction) {
+        if (portal == null) {
+            return false;
+        }
+        Optional<GameMap> targetOpt = portal.getTargetMap();
+        if (targetOpt.isEmpty()) {
+            return !this.config.safety.safePveOnly;
+        }
+        GameMap target = targetOpt.get();
+        if (target.isGG()) {
+            return false;
+        }
+        return this.catalog.checkMapSafety(
+                target.getShortName(),
+                faction,
+                this.config.safety.safePveOnly,
+                this.config.safety.allowPirateMaps,
+                this.config.safety.allowBlMaps
+        ).isEmpty();
     }
 
     private void roamSafely() {
@@ -282,36 +325,45 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         }
         if (!Integer.valueOf(mapId).equals(this.workingMapSetting.getValue())) {
             this.workingMapSetting.setValue(mapId);
+            this.appliedWorkingMap = mapId;
         }
     }
 
     private void restoreTemporaryOverrides() {
         for (Map.Entry<String, NpcBackup> entry : this.modifiedNpcs.entrySet()) {
             NpcInfo info = this.configApi.getLegacy().getOrCreateNpcInfo(entry.getKey());
-            info.setShouldKill(entry.getValue().shouldKill);
-            info.setPriority(entry.getValue().priority);
+            if (info.getPriority() == TEMP_TARGET_PRIORITY) {
+                info.setShouldKill(entry.getValue().shouldKill);
+                info.setPriority(entry.getValue().priority);
+            }
         }
         this.modifiedNpcs.clear();
 
         for (Map.Entry<String, BoxBackup> entry : this.modifiedBoxes.entrySet()) {
             BoxInfo info = this.configApi.getLegacy().getOrCreateBoxInfo(entry.getKey());
-            info.setShouldCollect(entry.getValue().collect);
-            info.setPriority(entry.getValue().priority);
+            if (info.getPriority() == TEMP_TARGET_PRIORITY) {
+                info.setShouldCollect(entry.getValue().collect);
+                info.setPriority(entry.getValue().priority);
+            }
         }
         this.modifiedBoxes.clear();
 
-        if (this.savedWorkingMap != null) {
+        if (this.savedWorkingMap != null && this.appliedWorkingMap != null
+                && this.appliedWorkingMap.equals(this.workingMapSetting.getValue())) {
             this.workingMapSetting.setValue(this.savedWorkingMap);
-            this.savedWorkingMap = null;
         }
+        this.savedWorkingMap = null;
+        this.appliedWorkingMap = null;
         this.activeStepSignature = null;
     }
 
-    private void handleNoActionableQuest() {
+    private void handleNoActionableQuest(final String overrideReason) {
         this.restoreTemporaryOverrides();
-        String reason = this.currentPlan != null && this.currentPlan.getSkipReason() != null
-                ? this.currentPlan.getSkipReason()
-                : "No active quest";
+        String reason = overrideReason != null
+                ? overrideReason
+                : (this.currentPlan != null && this.currentPlan.getSkipReason() != null
+                        ? this.currentPlan.getSkipReason()
+                        : "No active quest");
         this.statusText = "Smart Quest: " + reason;
 
         String fallback = this.config.other.fallbackProfile;
@@ -327,11 +379,23 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         }
     }
 
+    private EntityInfo.Faction getHeroFaction() {
+        return this.hero.getEntityInfo() != null
+                ? this.hero.getEntityInfo().getFaction()
+                : EntityInfo.Faction.MMO;
+    }
+
     private String shortTitle(final String title) {
         if (title == null || title.isEmpty()) {
             return "Quest";
         }
         return title.length() > 24 ? title.substring(0, 21) + "..." : title;
+    }
+
+    private enum TravelState {
+        ON_TARGET,
+        TRAVELING,
+        UNRESOLVABLE
     }
 
     private static final class NpcBackup {

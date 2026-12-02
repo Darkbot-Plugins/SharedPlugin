@@ -97,28 +97,13 @@ public final class MapNpcCatalog {
         String lower = text.toLowerCase(Locale.ROOT);
 
         for (NpcEntry entry : this.customNpcs) {
-            if (lower.contains(entry.needle)) {
-                return Optional.of(new NpcMatch(
-                        entry.darkbotName,
-                        this.resolveTemplateMap(entry.defaultMapTemplate, faction),
-                        entry.raidBoss
-                ));
+            if (entry.matches(text, lower)) {
+                return Optional.of(this.toMatch(entry, faction));
             }
         }
-        if (text.contains("StreuneR") && !lower.contains("boss") && !lower.contains("uber")) {
-            return Optional.of(new NpcMatch(
-                    "-=[ StreuneR ]=-",
-                    this.resolveTemplateMap("X-8", faction),
-                    false
-            ));
-        }
         for (NpcEntry entry : this.builtInNpcs) {
-            if (lower.contains(entry.needle)) {
-                return Optional.of(new NpcMatch(
-                        entry.darkbotName,
-                        this.resolveTemplateMap(entry.defaultMapTemplate, faction),
-                        entry.raidBoss
-                ));
+            if (entry.matches(text, lower)) {
+                return Optional.of(this.toMatch(entry, faction));
             }
         }
         return Optional.empty();
@@ -169,7 +154,7 @@ public final class MapNpcCatalog {
         if (PIRATE_MAPS.contains(norm)) {
             return !allowPirateMaps ? Optional.of("Pirate map " + norm + " disabled") : Optional.empty();
         }
-        if (norm.endsWith("BL") && norm.length() == 3) {
+        if (norm.endsWith("BL") && norm.length() == 3 && Character.isDigit(norm.charAt(0))) {
             int mapFaction = Character.digit(norm.charAt(0), 10);
             if (!allowBlMaps) {
                 return Optional.of("BL map " + norm + " disabled");
@@ -184,8 +169,20 @@ public final class MapNpcCatalog {
             if (safePveOnly && mapFaction != myFaction) {
                 return Optional.of("Enemy map " + norm + " blocked in safe PvE mode");
             }
+            return Optional.empty();
+        }
+        if (safePveOnly) {
+            return Optional.of("Unclassified map " + norm + " blocked in safe PvE mode");
         }
         return Optional.empty();
+    }
+
+    private NpcMatch toMatch(final NpcEntry entry, final EntityInfo.Faction faction) {
+        return new NpcMatch(
+                entry.darkbotName,
+                this.resolveTemplateMap(entry.defaultMapTemplate, faction),
+                entry.raidBoss
+        );
     }
 
     private void refreshCustomNpcs(final String rawRules) {
@@ -201,7 +198,7 @@ public final class MapNpcCatalog {
                 if (kv.length == 2 && !kv[0].trim().isEmpty() && !kv[1].trim().isEmpty()) {
                     String name = kv[0].trim();
                     String map = kv[1].trim();
-                    parsed.add(new NpcEntry(name.toLowerCase(Locale.ROOT), name, map, false));
+                    parsed.add(new NpcEntry(name.toLowerCase(Locale.ROOT), name, map, false, false));
                 }
             }
         }
@@ -234,59 +231,59 @@ public final class MapNpcCatalog {
 
     private static List<NpcEntry> createBuiltInNpcs() {
         return List.of(
-                new NpcEntry("mindfire behemoth", "Mindfire Behemoth", "XBL", true),
-                new NpcEntry("invoke xvi", "Invoke XVI", "XBL", true),
-                new NpcEntry("attend ix", "\\\\ Attend IX //", "XBL", false),
-                new NpcEntry("impulse ii", "\\\\ Impulse II //", "XBL", false),
-                new NpcEntry("deadly battleray", "-=[ Deadly Battleray ]=-", "5-3", true),
-                new NpcEntry("uber battleray", "( Uber Battleray )", "5-3", true),
-                new NpcEntry("battleray", "-=[ Battleray ]=-", "5-3", true),
-                new NpcEntry("uber annihilator", "( Uber Annihilator )", "5-2", true),
-                new NpcEntry("annihilator", "-=[ Annihilator ]=-", "5-3", false),
-                new NpcEntry("uber barracuda", "( Uber Barracuda )", "5-3", true),
-                new NpcEntry("barracuda", "-=[ Barracuda ]=-", "5-3", false),
-                new NpcEntry("uber saboteur", "( Uber Saboteur )", "5-2", true),
-                new NpcEntry("saboteur", "-=[ Saboteur ]=-", "5-2", false),
-                new NpcEntry("uber interceptor", "( Uber Interceptor )", "5-2", true),
-                new NpcEntry("interceptor", "-=[ Interceptor ]=-", "5-2", false),
-                new NpcEntry("cubikon", "-=[ Cubikon ]=-", "X-6", true),
-                new NpcEntry("protegit", "-=[ Protegit ]=-", "X-6", true),
-                new NpcEntry("uber kristallon", "UberKristallon", "4-5", true),
-                new NpcEntry("uber kristallin", "UberKristallin", "4-5", true),
-                new NpcEntry("uber sibelonit", "UberSibelonit", "4-5", true),
-                new NpcEntry("uber sibelon", "UberSibelon", "4-5", true),
-                new NpcEntry("uber lordakium", "UberLordakium", "4-5", true),
-                new NpcEntry("uber devolarium", "UberDevolarium", "4-5", true),
-                new NpcEntry("uber saimon", "UberSaimon", "4-5", true),
-                new NpcEntry("uber mordon", "UberMordon", "4-5", true),
-                new NpcEntry("uber lordakia", "UberLordakia", "4-5", true),
-                new NpcEntry("uber streuner", "UberStreuner", "4-5", true),
-                new NpcEntry("boss kristallon", "..::{ Boss Kristallon }::..", "X-7", false),
-                new NpcEntry("boss kristallin", "..::{ Boss Kristallin }::..", "X-6", false),
-                new NpcEntry("boss sibelonit", "..::{ Boss Sibelonit }::..", "X-5", false),
-                new NpcEntry("boss sibelon", "..::{ Boss Sibelon }::..", "X-4", false),
-                new NpcEntry("boss lordakium", "..::{ Boss Lordakium }::..", "X-5", false),
-                new NpcEntry("boss devolarium", "..::{ Boss Devolarium }::..", "X-3", false),
-                new NpcEntry("boss saimon", "..::{ Boss Saimon }::..", "X-4", false),
-                new NpcEntry("boss mordon", "..::{ Boss Mordon }::..", "X-3", false),
-                new NpcEntry("boss lordakia", "..::{ Boss Lordakia }::..", "X-2", false),
-                new NpcEntry("boss streuner", "..::{ Boss Streuner }::..", "X-2", false),
-                new NpcEntry("kristallon", "-=[ Kristallon ]=-", "X-7", false),
-                new NpcEntry("kristallin", "-=[ Kristallin ]=-", "X-6", false),
-                new NpcEntry("sibelonit", "-=[ Sibelonit ]=-", "X-5", false),
-                new NpcEntry("sibelon", "-=[ Sibelon ]=-", "X-4", false),
-                new NpcEntry("lordakium", "-=[ Lordakium ]=-", "X-5", false),
-                new NpcEntry("devolarium", "-=[ Devolarium ]=-", "X-3", false),
-                new NpcEntry("saimon", "-=[ Saimon ]=-", "X-4", false),
-                new NpcEntry("mordon", "-=[ Mordon ]=-", "X-3", false),
-                new NpcEntry("lordakia", "-=[ Lordakia ]=-", "X-2", false),
-                new NpcEntry("streuner", "-=[ Streuner ]=-", "X-1", false)
+                new NpcEntry("mindfire behemoth", "Mindfire Behemoth", "XBL", true, false),
+                new NpcEntry("invoke xvi", "Invoke XVI", "XBL", true, false),
+                new NpcEntry("attend ix", "\\\\ Attend IX //", "XBL", false, false),
+                new NpcEntry("impulse ii", "\\\\ Impulse II //", "XBL", false, false),
+                new NpcEntry("deadly battleray", "-=[ Deadly Battleray ]=-", "5-3", true, false),
+                new NpcEntry("uber battleray", "( Uber Battleray )", "5-3", true, false),
+                new NpcEntry("battleray", "-=[ Battleray ]=-", "5-3", true, false),
+                new NpcEntry("uber annihilator", "( Uber Annihilator )", "5-2", true, false),
+                new NpcEntry("annihilator", "-=[ Annihilator ]=-", "5-3", false, false),
+                new NpcEntry("uber barracuda", "( Uber Barracuda )", "5-3", true, false),
+                new NpcEntry("barracuda", "-=[ Barracuda ]=-", "5-3", false, false),
+                new NpcEntry("uber saboteur", "( Uber Saboteur )", "5-2", true, false),
+                new NpcEntry("saboteur", "-=[ Saboteur ]=-", "5-2", false, false),
+                new NpcEntry("uber interceptor", "( Uber Interceptor )", "5-2", true, false),
+                new NpcEntry("interceptor", "-=[ Interceptor ]=-", "5-2", false, false),
+                new NpcEntry("cubikon", "-=[ Cubikon ]=-", "X-6", true, false),
+                new NpcEntry("protegit", "-=[ Protegit ]=-", "X-6", true, false),
+                new NpcEntry("uber kristallon", "UberKristallon", "4-5", true, false),
+                new NpcEntry("uber kristallin", "UberKristallin", "4-5", true, false),
+                new NpcEntry("uber sibelonit", "UberSibelonit", "4-5", true, false),
+                new NpcEntry("uber sibelon", "UberSibelon", "4-5", true, false),
+                new NpcEntry("uber lordakium", "UberLordakium", "4-5", true, false),
+                new NpcEntry("uber devolarium", "UberDevolarium", "4-5", true, false),
+                new NpcEntry("uber saimon", "UberSaimon", "4-5", true, false),
+                new NpcEntry("uber mordon", "UberMordon", "4-5", true, false),
+                new NpcEntry("uber lordakia", "UberLordakia", "4-5", true, false),
+                new NpcEntry("uber streuner", "UberStreuner", "4-5", true, false),
+                new NpcEntry("boss kristallon", "..::{ Boss Kristallon }::..", "X-7", false, false),
+                new NpcEntry("boss kristallin", "..::{ Boss Kristallin }::..", "X-6", false, false),
+                new NpcEntry("boss sibelonit", "..::{ Boss Sibelonit }::..", "X-5", false, false),
+                new NpcEntry("boss sibelon", "..::{ Boss Sibelon }::..", "X-4", false, false),
+                new NpcEntry("boss lordakium", "..::{ Boss Lordakium }::..", "X-5", false, false),
+                new NpcEntry("boss devolarium", "..::{ Boss Devolarium }::..", "X-3", false, false),
+                new NpcEntry("boss saimon", "..::{ Boss Saimon }::..", "X-4", false, false),
+                new NpcEntry("boss mordon", "..::{ Boss Mordon }::..", "X-3", false, false),
+                new NpcEntry("boss lordakia", "..::{ Boss Lordakia }::..", "X-2", false, false),
+                new NpcEntry("boss streuner", "..::{ Boss Streuner }::..", "X-2", false, false),
+                new NpcEntry("kristallon", "-=[ Kristallon ]=-", "X-7", false, false),
+                new NpcEntry("kristallin", "-=[ Kristallin ]=-", "X-6", false, false),
+                new NpcEntry("sibelonit", "-=[ Sibelonit ]=-", "X-5", false, false),
+                new NpcEntry("sibelon", "-=[ Sibelon ]=-", "X-4", false, false),
+                new NpcEntry("lordakium", "-=[ Lordakium ]=-", "X-5", false, false),
+                new NpcEntry("devolarium", "-=[ Devolarium ]=-", "X-3", false, false),
+                new NpcEntry("saimon", "-=[ Saimon ]=-", "X-4", false, false),
+                new NpcEntry("mordon", "-=[ Mordon ]=-", "X-3", false, false),
+                new NpcEntry("lordakia", "-=[ Lordakia ]=-", "X-2", false, false),
+                new NpcEntry("StreuneR", "-=[ StreuneR ]=-", "X-8", false, true),
+                new NpcEntry("streuner", "-=[ Streuner ]=-", "X-1", false, false)
         );
     }
 
     private static Map<String, BoxMapping> createBuiltInBoxes() {
         Map<String, BoxMapping> m = new LinkedHashMap<>();
-        // English & Russian box/ore keywords
         m.put("palladium", new BoxMapping("ore_8", "5-3"));
         m.put("паллади", new BoxMapping("ore_8", "5-3"));
         m.put("rinusk", new BoxMapping("FROM_SHIP", "XBL"));
@@ -351,12 +348,24 @@ public final class MapNpcCatalog {
         final String darkbotName;
         final String defaultMapTemplate;
         final boolean raidBoss;
+        final boolean caseSensitive;
 
-        NpcEntry(final String needle, final String darkbotName, final String defaultMapTemplate, final boolean raidBoss) {
+        NpcEntry(
+                final String needle,
+                final String darkbotName,
+                final String defaultMapTemplate,
+                final boolean raidBoss,
+                final boolean caseSensitive
+        ) {
             this.needle = needle;
             this.darkbotName = darkbotName;
             this.defaultMapTemplate = defaultMapTemplate;
             this.raidBoss = raidBoss;
+            this.caseSensitive = caseSensitive;
+        }
+
+        boolean matches(final String raw, final String lower) {
+            return this.caseSensitive ? raw.contains(this.needle) : lower.contains(this.needle);
         }
     }
 
