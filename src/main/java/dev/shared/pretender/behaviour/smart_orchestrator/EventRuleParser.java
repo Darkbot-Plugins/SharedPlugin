@@ -45,18 +45,19 @@ public final class EventRuleParser {
     }
 
     private EventWindowRule parseSingleRule(final String entry) {
-        if (entry.isEmpty()) {
+        if (entry.isEmpty() || !entry.contains("@")) {
             return null;
         }
         String[] parts = entry.split("@", 2);
         String profile = parts[0].trim();
-        if (profile.isEmpty()) {
+        String schedule = parts[1].trim();
+        if (profile.isEmpty() || schedule.isEmpty()) {
             return null;
         }
-        if (parts.length == 1 || "*".equals(parts[1].trim())) {
+        if ("*".equals(schedule)) {
             return new EventWindowRule(profile, allHours(), 0, 59);
         }
-        String[] timeParts = parts[1].trim().split(":", 2);
+        String[] timeParts = schedule.split(":", 2);
         Set<Integer> hours = this.parseHours(timeParts[0].trim());
         if (hours.isEmpty()) {
             return null;
@@ -98,6 +99,9 @@ public final class EventRuleParser {
 
     private void addHourRange(final String rangeToken, final Set<Integer> out) {
         String[] bounds = rangeToken.split("-", 2);
+        if (bounds.length < 2) {
+            return;
+        }
         Integer start = this.parseIntBounded(bounds[0].trim(), 0, 23);
         Integer end = this.parseIntBounded(bounds[1].trim(), 0, 23);
         if (start == null || end == null || start > end) {
@@ -114,6 +118,9 @@ public final class EventRuleParser {
         }
         if (spec.contains("-")) {
             String[] bounds = spec.split("-", 2);
+            if (bounds.length < 2) {
+                return null;
+            }
             Integer start = this.parseIntBounded(bounds[0].trim(), 0, 59);
             Integer end = this.parseIntBounded(bounds[1].trim(), 0, 59);
             if (start == null || end == null || start > end) {
@@ -149,8 +156,17 @@ public final class EventRuleParser {
         private final int minEnd;
 
         public EventWindowRule(final String profile, final Set<Integer> hours, final int minStart, final int minEnd) {
-            this.profile = profile;
-            this.hours = hours;
+            if (profile == null || profile.trim().isEmpty()) {
+                throw new IllegalArgumentException("Profile name must not be empty");
+            }
+            if (hours == null || hours.isEmpty()) {
+                throw new IllegalArgumentException("Hours set must not be empty");
+            }
+            if (minStart < 0 || minEnd > 59 || minStart > minEnd) {
+                throw new IllegalArgumentException("Invalid minute range: " + minStart + "-" + minEnd);
+            }
+            this.profile = profile.trim();
+            this.hours = Set.copyOf(hours);
             this.minStart = minStart;
             this.minEnd = minEnd;
         }

@@ -1,35 +1,13 @@
 package dev.shared.pretender.config;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.List;
-
 import eu.darkbot.api.config.annotations.Configuration;
 import eu.darkbot.api.config.annotations.Dropdown;
 import eu.darkbot.api.config.annotations.Number;
 import eu.darkbot.api.config.annotations.Option;
-import eu.darkbot.api.managers.ConfigAPI;
 import eu.darkbot.shared.config.ProfileNames;
 
 @Configuration("pretender.smart_orchestrator")
 public class SmartOrchestratorConfig {
-
-    public static class ProfileOptions extends ProfileNames {
-        public ProfileOptions(ConfigAPI api) {
-            super(api);
-        }
-
-        @Override
-        public Collection<String> options() {
-            List<String> list = new ArrayList<>();
-            list.add(null);
-            Collection<String> parent = super.options();
-            if (parent != null) {
-                list.addAll(parent);
-            }
-            return list;
-        }
-    }
 
     @Option("general.enabled")
     public boolean enabled = false;
@@ -43,7 +21,7 @@ public class SmartOrchestratorConfig {
     public int serverTimeOffsetHours = 0;
 
     @Option("pretender.smart_orchestrator.base_farm_profile")
-    @Dropdown(options = ProfileOptions.class)
+    @Dropdown(options = ProfileNames.class)
     public String baseFarmProfile = null;
 
     @Option("pretender.smart_orchestrator.events")
@@ -57,7 +35,7 @@ public class SmartOrchestratorConfig {
         public String eventRules = "greed@9,11,16,19,20,22:0-11";
 
         @Option("pretender.smart_orchestrator.events.fallback_event_profile")
-        @Dropdown(options = ProfileOptions.class)
+        @Dropdown(options = ProfileNames.class)
         public String fallbackEventProfile = null;
     }
 
@@ -66,7 +44,7 @@ public class SmartOrchestratorConfig {
         public boolean prioritizeQuests = true;
 
         @Option("pretender.smart_orchestrator.quests.profile")
-        @Dropdown(options = ProfileOptions.class)
+        @Dropdown(options = ProfileNames.class)
         public String questProfile = null;
 
         @Option("pretender.smart_orchestrator.quests.skip_pvp")
