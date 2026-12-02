@@ -23,6 +23,7 @@ We will seek to implement CI/CD in the repository so that developers have a good
 - Autobuy: Automatically buys boosters and special items from the shop at a configured interval. By @do-gamer
 - Log Overlay: Displays the latest in-game log messages on the canvas (top-center, auto-fade after 5s). Built-in keyword whitelist limits the displayed lines to gains and errors so the canvas does not get cluttered. By @Halizeur
 - Auto Dispatch: Collects finished retrievers from the Dispatch window and keeps the chosen retrievers running. By @Fix3dll
+- Smart Quest Runner: Reads the active quest requirement tree via QuestAPI, follows sequential step order, supports custom GUI NPC/box rules for new events, and safely completes PvE quests. By @pretender95-cmd
 
 ## Contributing
 
