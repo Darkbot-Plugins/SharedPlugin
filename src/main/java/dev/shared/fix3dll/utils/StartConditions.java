@@ -2,6 +2,7 @@ package dev.shared.fix3dll.utils;
 
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import dev.shared.utils.CaptchaBoxDetector;
 import dev.shared.utils.TemporalModuleDetector;
@@ -65,6 +66,16 @@ public final class StartConditions {
      */
     public boolean allow() {
         return this.report(this.firstBlocker().orElse(""));
+    }
+
+    /**
+     * Evaluates the common conditions and, only if they allow a start, the feature's own, which
+     * may be more costly to check. The reason is logged if it differs from the last one.
+     * @param featureBlocker the feature's own reason not to start, or empty if there is none
+     * @return {@code true} if a cycle may start
+     */
+    public boolean allow(final Supplier<Optional<String>> featureBlocker) {
+        return this.report(this.firstBlocker().or(featureBlocker).orElse(""));
     }
 
     /**

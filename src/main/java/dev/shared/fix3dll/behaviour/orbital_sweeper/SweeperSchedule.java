@@ -66,21 +66,31 @@ public final class SweeperSchedule implements API.Singleton {
     }
 
     /**
-     * Sets the short wait until the next check.
+     * Makes the next check come within the given time, or earlier if something is planned for
+     * before then. Times that are already past are used up, as the check they asked for is now
+     * set for later.
      * @param delayMs time from now, in milliseconds; zero makes a check due at once
      */
-    void checkIn(final long delayMs) {
+    void checkWithin(final long delayMs) {
+        this.dropPastTimes();
         this.soonAt = System.currentTimeMillis() + delayMs;
     }
 
     /**
-     * Called when a cycle starts: the times that made it due are used up, a later one stays.
+     * Called when a cycle starts. The times that made it due are used up, and a later one stays.
      */
     void startCycle() {
-        long now = System.currentTimeMillis();
+        this.dropPastTimes();
         this.soonAt = NEVER;
+    }
+
+    private void dropPastTimes() {
+        long now = System.currentTimeMillis();
         if (this.plannedAt <= now) {
             this.plannedAt = NEVER;
+        }
+        if (this.soonAt <= now) {
+            this.soonAt = NEVER;
         }
         if (this.gainAt <= now) {
             this.gainAt = NEVER;

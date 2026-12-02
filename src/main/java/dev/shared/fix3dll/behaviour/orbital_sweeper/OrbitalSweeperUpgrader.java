@@ -148,7 +148,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     @EventHandler
     public void onMapChange(final StarSystemAPI.MapChangeEvent event) {
         if (event.getPrevious().getId() == NO_MAP_ID && this.isEnabled() && this.schedule.waitsForReload()) {
-            this.schedule.checkIn(FIRST_CHECK_MS);
+            this.schedule.checkWithin(FIRST_CHECK_MS);
         }
     }
 
@@ -208,7 +208,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private void keepPlanOrCheckSoon() {
         if (this.switchedOff || this.schedule.isDue()) {
             this.switchedOff = false;
-            this.schedule.checkIn(FIRST_CHECK_MS);
+            this.schedule.checkWithin(FIRST_CHECK_MS);
         }
     }
 
@@ -216,11 +216,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
         if (!this.session.isIdle() || !this.schedule.isDue()) {
             return;
         }
-        if (this.window.isOpen()) {
-            this.waitAMinute("Trinity Trials window is already open");
-        } else if (!this.window.isAvailable()) {
-            this.waitAMinute("Trinity Trials is not available");
-        } else if (this.startConditions.allow()) {
+        if (this.startConditions.allow(this::windowBlocker)) {
             this.begin();
         }
     }
@@ -237,12 +233,20 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Leaves the game alone for a minute without opening anything. The reason is logged once
-     * for as long as it lasts.
+     * Looked at only once the common start conditions allow a cycle, as finding the menu icon
+     * reads the game's menu. If the window cannot be used now, the game is left alone and the
+     * check is put off for a minute.
+     * @return why the Trinity Trials window cannot be used now, or empty if it can
      */
-    private void waitAMinute(final String reason) {
-        this.startConditions.waitFor(reason + ", checking again every minute");
-        this.schedule.checkIn(RETRY_PAUSE_MS);
+    private Optional<String> windowBlocker() {
+        Optional<String> reason = Optional.empty();
+        if (this.window.isOpen()) {
+            reason = Optional.of("Trinity Trials window is already open, checking again every minute");
+        } else if (!this.window.isAvailable()) {
+            reason = Optional.of("Trinity Trials is not available, checking again every minute");
+        }
+        reason.ifPresent(r -> this.schedule.checkWithin(RETRY_PAUSE_MS));
+        return reason;
     }
 
     /**
@@ -254,7 +258,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
             return;
         }
         if (this.config.useXyralith && !this.useXyralithBefore) {
-            this.schedule.checkIn(0);
+            this.schedule.checkWithin(0);
         }
         this.useXyralithBefore = this.config.useXyralith;
     }
@@ -558,7 +562,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private void interrupt(final String reason) {
         this.leaveWindow();
         this.endCycle(reason);
-        this.schedule.checkIn(0);
+        this.schedule.checkWithin(0);
     }
 
     private void endCycle(final String reason) {
@@ -568,7 +572,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     private void retrySoon(final String reason) {
-        this.schedule.checkIn(RETRY_PAUSE_MS);
+        this.schedule.checkWithin(RETRY_PAUSE_MS);
         this.log(reason + " - next check " + this.schedule.describeNextCheck());
     }
 
