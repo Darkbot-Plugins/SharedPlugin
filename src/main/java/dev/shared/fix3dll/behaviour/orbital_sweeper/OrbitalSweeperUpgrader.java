@@ -81,8 +81,10 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     /** Message seen at the previous step, to tell when no further message is on its way. */
     private long previousMessage;
     /**
-     * Message the last click was based on; never clicked on twice. Upgrade and Skip share one
-     * spot, so a second click on the same, by then outdated, message could hit the other button.
+     * Message the last click of the running cycle was based on; never clicked on twice. Upgrade
+     * and Skip share one spot, so a second click on the same, by then outdated, message could hit
+     * the other button. Cleared when a cycle starts, as the game may reuse the address of an old
+     * message for a new one.
      */
     private long lastClicked;
     /** What the cycle found, logged together with the next check once the window is closed. */
@@ -334,6 +336,7 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
             this.schedule.startCycle();
             this.window.startCycle();
             this.tabClickedAgain = false;
+            this.lastClicked = 0;
             this.pendingGains.clear();
             this.collectingGains = true;
             this.reader.refresh();
