@@ -102,6 +102,13 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     private boolean collectingGains;
     /** Whether the tab was clicked a second time in the running cycle; see {@link #noModuleData()}. */
     private boolean tabClickedAgain;
+    /**
+     * Whether a Trinity Trials window opened by somebody else was already found open at the last
+     * check; see {@link #windowBlocker()}.
+     */
+    private boolean leftOpenSeen;
+    /** Whether that window was closed once already; it is not tried again until it is closed. */
+    private boolean leftOpenClosed;
 
     public OrbitalSweeperUpgrader(final PluginAPI api) {
         GameScreenAPI screen = api.requireAPI(GameScreenAPI.class);
@@ -236,20 +243,47 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
     }
 
     /**
-     * Looked at only once the common start conditions allow a cycle, as finding the menu icon
-     * reads the game's menu. If the window cannot be used now, the game is left alone and the
-     * check is put off for a minute.
+     * Looked at only once a check is due and the common start conditions allow a cycle, as
+     * finding the menu icon reads the game's menu.
+     *
+     * <p>A window that somebody else opened is left alone for a minute, so whoever uses it can
+     * finish. If it is still open then, it is closed once under the window lock, and the cycle
+     * opens it again itself, which puts it on top of any window opened in between.
      * @return why the Trinity Trials window cannot be used now, or empty if it can
      */
     private Optional<String> windowBlocker() {
-        Optional<String> reason = Optional.empty();
-        if (this.window.isOpen()) {
-            reason = Optional.of("Trinity Trials window is already open, checking again every minute");
-        } else if (!this.window.isAvailable()) {
-            reason = Optional.of("Trinity Trials is not available, checking again every minute");
+        if (!this.window.isOpen()) {
+            this.leftOpenSeen = false;
+            this.leftOpenClosed = false;
+            return this.window.isAvailable() ? Optional.empty() : this.retryInAMinute("Trinity Trials is not available");
         }
-        reason.ifPresent(r -> this.schedule.checkWithin(RETRY_PAUSE_MS));
-        return reason;
+        if (!this.leftOpenSeen) {
+            this.leftOpenSeen = true;
+            return this.retryInAMinute("Trinity Trials window is already open, closing it if it still is in a minute");
+        }
+        if (this.leftOpenClosed) {
+            return this.retryInAMinute("Trinity Trials window could not be closed");
+        }
+        this.closeLeftOpenWindow();
+        return Optional.of("Trinity Trials window has been open for a minute, closing it");
+    }
+
+    private Optional<String> retryInAMinute(final String reason) {
+        this.schedule.checkWithin(RETRY_PAUSE_MS);
+        return Optional.of(reason + ", checking again every minute");
+    }
+
+    /**
+     * Closes the window through {@link WindowSession}, which holds the window lock until it is
+     * closed, so no other feature starts in between. The check stays due, so the cycle starts
+     * as soon as the window is gone.
+     */
+    private void closeLeftOpenWindow() {
+        this.leftOpenClosed = true;
+        if (this.session.claim()) {
+            this.session.leave();
+        }
+        this.schedule.checkWithin(0);
     }
 
     /**
