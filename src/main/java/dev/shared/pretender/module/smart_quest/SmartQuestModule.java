@@ -78,7 +78,7 @@ public final class SmartQuestModule implements Module, Configurable<SmartQuestCo
         this.lootModule = api.requireInstance(LootModule.class);
         this.collectorModule = api.requireInstance(CollectorModule.class);
         this.workingMapSetting = this.configApi.requireConfig("general.working_map");
-        this.catalog = new MapNpcCatalog();
+        this.catalog = new MapNpcCatalog(this.configApi, this.starSystem, this.entities);
         this.parser = new QuestTreeParser(this.catalog);
     }
 

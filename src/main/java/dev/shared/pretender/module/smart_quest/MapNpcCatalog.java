@@ -1,7 +1,11 @@
 package dev.shared.pretender.module.smart_quest;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -10,32 +14,54 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import dev.shared.pretender.config.SmartQuestConfig;
+
+import eu.darkbot.api.config.ConfigSetting;
+import eu.darkbot.api.config.types.BoxInfo;
+import eu.darkbot.api.config.types.NpcInfo;
+import eu.darkbot.api.game.entities.Box;
+import eu.darkbot.api.game.entities.Npc;
 import eu.darkbot.api.game.other.EntityInfo;
+import eu.darkbot.api.game.other.GameMap;
+import eu.darkbot.api.managers.ConfigAPI;
+import eu.darkbot.api.managers.EntitiesAPI;
+import eu.darkbot.api.managers.OreAPI;
+import eu.darkbot.api.managers.StarSystemAPI;
+import eu.darkbot.util.StringUtils;
 
 /**
- * Resolves DarkOrbit map names, NPC targets, and box/ore types from quest descriptions
- * (supporting both English and Russian clients plus user-defined custom GUI mappings).
+ * Dynamically resolves DarkOrbit map names, NPC targets, and box/ore types from
+ * DarkBot's live config tables ({@code loot.npc_infos}, {@code collect.box_infos}),
+ * {@link StarSystemAPI}, {@link OreAPI.Ore}, and optional user GUI rules — without
+ * static hardcoded NPC or box tables.
  */
 public final class MapNpcCatalog {
 
     private static final Pattern MAP_PATTERN = Pattern.compile(
             "(?i)\\b([123]-[1-8]|4-[1-5]|5-[1-4]|[123]-?BL)\\b"
     );
+    private static final Pattern NON_ALNUM_SPACE = Pattern.compile("[^\\p{L}\\p{Nd}]+");
+    private static final Pattern ORE_KEY_PATTERN = Pattern.compile("^ore_\\d+$");
+    private static final int MIN_MATCH_LEN = 3;
+    private static final int MIN_FUZZY_SUBSTRING_LEN = 4;
 
-    private static final Set<String> PIRATE_MAPS = Set.of("5-1", "5-2", "5-3", "5-4");
-    private static final Set<String> PVP_BATTLE_MAPS = Set.of("4-1", "4-2", "4-3", "4-4", "4-5");
-
-    private final List<NpcEntry> builtInNpcs;
-    private final Map<String, BoxMapping> builtInBoxes;
+    private final CatalogSource source;
 
     private String cachedCustomNpcRaw = "";
-    private List<NpcEntry> customNpcs = new ArrayList<>();
+    private List<CustomNpcRule> customNpcs = new ArrayList<>();
     private String cachedCustomBoxRaw = "";
-    private Map<String, BoxMapping> customBoxes = new LinkedHashMap<>();
+    private List<CustomBoxRule> customBoxes = new ArrayList<>();
 
-    public MapNpcCatalog() {
-        this.builtInNpcs = createBuiltInNpcs();
-        this.builtInBoxes = createBuiltInBoxes();
+    public MapNpcCatalog(
+            final ConfigAPI configApi,
+            final StarSystemAPI starSystem,
+            final EntitiesAPI entities
+    ) {
+        this(new DarkBotCatalogSource(configApi, starSystem, entities));
+    }
+
+    MapNpcCatalog(final CatalogSource source) {
+        this.source = source;
     }
 
     public int factionNumber(final EntityInfo.Faction faction) {
@@ -88,51 +114,51 @@ public final class MapNpcCatalog {
     public Optional<NpcMatch> matchNpc(
             final String text,
             final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety,
             final String customNpcRules
     ) {
         if (text == null || text.isEmpty()) {
             return Optional.empty();
         }
         this.refreshCustomNpcs(customNpcRules);
-        String lower = text.toLowerCase(Locale.ROOT);
+        String cleanDesc = cleanText(text);
+        String lowerDesc = cleanDesc.toLowerCase(Locale.ROOT);
+        String fuzzyDesc = StringUtils.fuzzyNpcName(text);
 
-        for (NpcEntry entry : this.customNpcs) {
-            if (entry.matches(text, lower)) {
-                return Optional.of(this.toMatch(entry, faction));
-            }
+        Optional<NpcMatch> custom = this.matchCustomNpc(cleanDesc, lowerDesc, fuzzyDesc, faction);
+        if (custom.isPresent()) {
+            return custom;
         }
-        for (NpcEntry entry : this.builtInNpcs) {
-            if (entry.matches(text, lower)) {
-                return Optional.of(this.toMatch(entry, faction));
-            }
-        }
-        return Optional.empty();
+        return this.matchDynamicNpc(text, cleanDesc, lowerDesc, fuzzyDesc, faction, safety);
     }
 
     public Optional<BoxMatch> matchBoxOrOre(
             final String text,
             final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety,
             final String customBoxRules
     ) {
         if (text == null || text.isEmpty()) {
             return Optional.empty();
         }
         this.refreshCustomBoxes(customBoxRules);
-        String lower = text.toLowerCase(Locale.ROOT);
+        String cleanDesc = cleanText(text);
+        String lowerDesc = cleanDesc.toLowerCase(Locale.ROOT);
 
-        for (Map.Entry<String, BoxMapping> entry : this.customBoxes.entrySet()) {
-            if (lower.contains(entry.getKey())) {
-                BoxMapping bm = entry.getValue();
-                return Optional.of(new BoxMatch(bm.boxType, this.resolveTemplateMap(bm.defaultMapTemplate, faction)));
+        for (CustomBoxRule rule : this.customBoxes) {
+            if (lowerDesc.contains(rule.keyword) || text.toLowerCase(Locale.ROOT).contains(rule.keyword)) {
+                String map = rule.mapTemplate != null
+                        ? this.resolveTemplateMap(rule.mapTemplate, faction)
+                        : this.resolveDefaultSafeMap(faction, safety);
+                return Optional.of(new BoxMatch(rule.boxType, map));
             }
         }
-        for (Map.Entry<String, BoxMapping> entry : this.builtInBoxes.entrySet()) {
-            if (lower.contains(entry.getKey())) {
-                BoxMapping bm = entry.getValue();
-                return Optional.of(new BoxMatch(bm.boxType, this.resolveTemplateMap(bm.defaultMapTemplate, faction)));
-            }
+
+        Optional<BoxMatch> oreMatch = this.matchOreFromApi(lowerDesc, faction, safety);
+        if (oreMatch.isPresent()) {
+            return oreMatch;
         }
-        return Optional.empty();
+        return this.matchDynamicBox(lowerDesc, faction, safety);
     }
 
     public Optional<String> checkMapSafety(
@@ -147,22 +173,19 @@ public final class MapNpcCatalog {
         }
         String norm = this.normalizeMapShortName(mapShortName);
         int myFaction = this.factionNumber(heroFaction);
+        Optional<GameMap> mapOpt = this.source.findMapByName(norm);
 
-        if (PVP_BATTLE_MAPS.contains(norm)) {
-            return safePveOnly ? Optional.of("PvP map " + norm + " blocked in safe PvE mode") : Optional.empty();
+        if (mapOpt.isPresent() && mapOpt.get().isGG()) {
+            return Optional.of("GG map " + norm + " skipped");
         }
-        if (PIRATE_MAPS.contains(norm)) {
+        if (StarSystemAPI.PIRATE_MAPS.contains(norm)) {
             return !allowPirateMaps ? Optional.of("Pirate map " + norm + " disabled") : Optional.empty();
         }
-        if (norm.endsWith("BL") && norm.length() == 3 && Character.isDigit(norm.charAt(0))) {
-            int mapFaction = Character.digit(norm.charAt(0), 10);
-            if (!allowBlMaps) {
-                return Optional.of("BL map " + norm + " disabled");
-            }
-            if (safePveOnly && mapFaction != myFaction) {
-                return Optional.of("Enemy BL map " + norm + " blocked in safe PvE mode");
-            }
-            return Optional.empty();
+        if (StarSystemAPI.BLACK_LIGHT_MAPS.contains(norm)) {
+            return this.checkBlMapSafety(norm, myFaction, safePveOnly, allowBlMaps);
+        }
+        if (mapOpt.isPresent() && mapOpt.get().isPvp()) {
+            return safePveOnly ? Optional.of("PvP map " + norm + " blocked in safe PvE mode") : Optional.empty();
         }
         if (norm.matches("[123]-[1-8]")) {
             int mapFaction = Character.digit(norm.charAt(0), 10);
@@ -177,12 +200,225 @@ public final class MapNpcCatalog {
         return Optional.empty();
     }
 
-    private NpcMatch toMatch(final NpcEntry entry, final EntityInfo.Faction faction) {
-        return new NpcMatch(
-                entry.darkbotName,
-                this.resolveTemplateMap(entry.defaultMapTemplate, faction),
-                entry.raidBoss
-        );
+    private Optional<String> checkBlMapSafety(
+            final String norm,
+            final int myFaction,
+            final boolean safePveOnly,
+            final boolean allowBlMaps
+    ) {
+        if (!allowBlMaps) {
+            return Optional.of("BL map " + norm + " disabled");
+        }
+        int mapFaction = Character.digit(norm.charAt(0), 10);
+        if (safePveOnly && mapFaction != myFaction) {
+            return Optional.of("Enemy BL map " + norm + " blocked in safe PvE mode");
+        }
+        return Optional.empty();
+    }
+
+    private Optional<NpcMatch> matchCustomNpc(
+            final String cleanDesc,
+            final String lowerDesc,
+            final String fuzzyDesc,
+            final EntityInfo.Faction faction
+    ) {
+        for (CustomNpcRule rule : this.customNpcs) {
+            if (matchesName(rule.cleanName, rule.lowerName, rule.fuzzyName, false, cleanDesc, lowerDesc, fuzzyDesc)) {
+                return Optional.of(new NpcMatch(
+                        rule.darkbotName,
+                        this.resolveTemplateMap(rule.mapTemplate, faction),
+                        false
+                ));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<NpcMatch> matchDynamicNpc(
+            final String rawDesc,
+            final String cleanDesc,
+            final String lowerDesc,
+            final String fuzzyDesc,
+            final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety
+    ) {
+        Map<String, NpcInfo> candidates = this.collectNpcCandidates();
+        NpcCandidate best = null;
+
+        for (Map.Entry<String, NpcInfo> entry : candidates.entrySet()) {
+            String npcName = entry.getKey();
+            NpcInfo info = entry.getValue();
+            if (npcName == null || npcName.trim().isEmpty()) {
+                continue;
+            }
+            String cleanNpc = cleanText(npcName);
+            String fuzzyNpc = info != null && info.getFuzzyName() != null
+                    ? info.getFuzzyName()
+                    : StringUtils.fuzzyNpcName(npcName);
+            if (fuzzyNpc.length() < MIN_MATCH_LEN) {
+                continue;
+            }
+            boolean caseSensitive = npcName.contains("StreuneR");
+            String lowerNpc = cleanNpc.toLowerCase(Locale.ROOT);
+            if (!matchesName(cleanNpc, lowerNpc, fuzzyNpc, caseSensitive, cleanDesc, lowerDesc, fuzzyDesc)) {
+                continue;
+            }
+            boolean exactCaseHit = rawDesc.contains(cleanNpc) || cleanDesc.contains(cleanNpc);
+            String safeMap = this.selectBestSafeMap(npcName, info, faction, safety);
+            NpcCandidate candidate = new NpcCandidate(npcName, info, safeMap, fuzzyNpc.length(), exactCaseHit);
+            if (best == null || candidate.isBetterThan(best)) {
+                best = candidate;
+            }
+        }
+        if (best == null) {
+            return Optional.empty();
+        }
+        boolean disabled = safety != null && safety.onlyEnabledNpcs
+                && best.info != null && !best.info.getShouldKill();
+        return Optional.of(new NpcMatch(best.npcName, best.recommendedMap, disabled));
+    }
+
+    private Map<String, NpcInfo> collectNpcCandidates() {
+        Map<String, NpcInfo> result = new LinkedHashMap<>();
+        Map<String, NpcInfo> configured = this.source.getNpcInfos();
+        if (configured != null) {
+            result.putAll(configured);
+        }
+        for (String liveNpc : this.source.getCurrentMapNpcNames()) {
+            if (liveNpc != null && !liveNpc.isEmpty()) {
+                result.putIfAbsent(liveNpc, null);
+            }
+        }
+        return result;
+    }
+
+    private String selectBestSafeMap(
+            final String npcName,
+            final NpcInfo info,
+            final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety
+    ) {
+        Set<Integer> mapIds = new LinkedHashSet<>();
+        if (info != null && info.getMapIds() != null) {
+            mapIds.addAll(info.getMapIds());
+        }
+        GameMap current = this.source.getCurrentMap();
+        if (current != null && this.source.getCurrentMapNpcNames().contains(npcName)) {
+            mapIds.add(current.getId());
+        }
+        if (mapIds.isEmpty()) {
+            return null;
+        }
+        int myFaction = this.factionNumber(faction);
+        boolean safePve = safety == null || safety.safePveOnly;
+        boolean allowPirate = safety == null || safety.allowPirateMaps;
+        boolean allowBl = safety == null || safety.allowBlMaps;
+
+        GameMap bestMap = null;
+        int bestRank = Integer.MAX_VALUE;
+        for (Integer mapId : mapIds) {
+            Optional<GameMap> mapOpt = this.source.findMapById(mapId);
+            if (mapOpt.isEmpty()) {
+                continue;
+            }
+            GameMap map = mapOpt.get();
+            if (map.isGG() || !this.source.isAccessible(map)) {
+                continue;
+            }
+            String shortName = this.normalizeMapShortName(map.getShortName());
+            if (this.checkMapSafety(shortName, faction, safePve, allowPirate, allowBl).isPresent()) {
+                continue;
+            }
+            int rank = this.rankMapPreference(map, shortName, myFaction, current);
+            if (bestMap == null || rank < bestRank || (rank == bestRank && map.getId() < bestMap.getId())) {
+                bestMap = map;
+                bestRank = rank;
+            }
+        }
+        return bestMap != null ? this.normalizeMapShortName(bestMap.getShortName()) : null;
+    }
+
+    private int rankMapPreference(
+            final GameMap map,
+            final String shortName,
+            final int myFaction,
+            final GameMap current
+    ) {
+        int currentBonus = (current != null && current.getId() == map.getId()) ? 0 : 1;
+        if (shortName != null && shortName.matches(myFaction + "-[1-8]")) {
+            return currentBonus;
+        }
+        if (shortName != null && shortName.equals(myFaction + "BL")) {
+            return 10 + currentBonus;
+        }
+        if (StarSystemAPI.PIRATE_MAPS.contains(shortName)) {
+            return 20 + currentBonus;
+        }
+        return 30 + currentBonus;
+    }
+
+    private Optional<BoxMatch> matchOreFromApi(
+            final String lowerDesc,
+            final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety
+    ) {
+        for (OreAPI.Ore ore : OreAPI.Ore.values()) {
+            String oreName = ore.getName().toLowerCase(Locale.ROOT);
+            if (containsWord(lowerDesc, oreName)) {
+                String map = this.resolveDefaultSafeMap(faction, safety);
+                return Optional.of(new BoxMatch("ore_" + ore.getId(), map));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<BoxMatch> matchDynamicBox(
+            final String lowerDesc,
+            final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety
+    ) {
+        Set<String> boxTypes = new LinkedHashSet<>();
+        boxTypes.addAll(this.source.getBoxTypes());
+        boxTypes.addAll(this.source.getCurrentMapBoxTypes());
+
+        String bestType = null;
+        int bestLen = 0;
+        for (String type : boxTypes) {
+            if (type == null || type.isEmpty() || ORE_KEY_PATTERN.matcher(type).matches()) {
+                continue;
+            }
+            String readable = cleanText(type.replace('_', ' ')).toLowerCase(Locale.ROOT);
+            if (readable.length() < MIN_FUZZY_SUBSTRING_LEN) {
+                continue;
+            }
+            if (containsPhraseOrPlural(lowerDesc, readable) && readable.length() > bestLen) {
+                bestType = type;
+                bestLen = readable.length();
+            }
+        }
+        if (bestType == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new BoxMatch(bestType, this.resolveDefaultSafeMap(faction, safety)));
+    }
+
+    private String resolveDefaultSafeMap(
+            final EntityInfo.Faction faction,
+            final SmartQuestConfig.SafetyConfig safety
+    ) {
+        boolean safePve = safety == null || safety.safePveOnly;
+        boolean allowPirate = safety == null || safety.allowPirateMaps;
+        boolean allowBl = safety == null || safety.allowBlMaps;
+
+        GameMap working = this.source.getWorkingMap();
+        if (working != null && !working.isGG() && this.source.isAccessible(working)) {
+            String shortName = this.normalizeMapShortName(working.getShortName());
+            if (this.checkMapSafety(shortName, faction, safePve, allowPirate, allowBl).isEmpty()) {
+                return shortName;
+            }
+        }
+        int idx = Math.max(0, Math.min(StarSystemAPI.HOME_MAPS.size() - 1, this.factionNumber(faction) - 1));
+        return StarSystemAPI.HOME_MAPS.get(idx);
     }
 
     private void refreshCustomNpcs(final String rawRules) {
@@ -191,17 +427,16 @@ public final class MapNpcCatalog {
             return;
         }
         this.cachedCustomNpcRaw = safe;
-        List<NpcEntry> parsed = new ArrayList<>();
+        List<CustomNpcRule> parsed = new ArrayList<>();
         if (!safe.isEmpty()) {
             for (String token : safe.split("[;\\r\\n]+")) {
                 String[] kv = token.split("=", 2);
                 if (kv.length == 2 && !kv[0].trim().isEmpty() && !kv[1].trim().isEmpty()) {
-                    String name = kv[0].trim();
-                    String map = kv[1].trim();
-                    parsed.add(new NpcEntry(name.toLowerCase(Locale.ROOT), name, map, false, false));
+                    parsed.add(new CustomNpcRule(kv[0].trim(), kv[1].trim()));
                 }
             }
         }
+        parsed.sort(Comparator.comparingInt((CustomNpcRule r) -> r.fuzzyName.length()).reversed());
         this.customNpcs = parsed;
     }
 
@@ -211,7 +446,7 @@ public final class MapNpcCatalog {
             return;
         }
         this.cachedCustomBoxRaw = safe;
-        Map<String, BoxMapping> parsed = new LinkedHashMap<>();
+        List<CustomBoxRule> parsed = new ArrayList<>();
         if (!safe.isEmpty()) {
             for (String token : safe.split("[;\\r\\n]+")) {
                 String[] kv = token.split("=", 2);
@@ -219,117 +454,77 @@ public final class MapNpcCatalog {
                     String keyword = kv[0].trim().toLowerCase(Locale.ROOT);
                     String[] boxAndMap = kv[1].trim().split("@", 2);
                     String boxType = boxAndMap[0].trim();
-                    String map = boxAndMap.length == 2 ? boxAndMap[1].trim() : "X-2";
+                    String map = boxAndMap.length == 2 && !boxAndMap[1].trim().isEmpty()
+                            ? boxAndMap[1].trim()
+                            : null;
                     if (!boxType.isEmpty()) {
-                        parsed.put(keyword, new BoxMapping(boxType, map));
+                        parsed.add(new CustomBoxRule(keyword, boxType, map));
                     }
                 }
             }
         }
+        parsed.sort(Comparator.comparingInt((CustomBoxRule r) -> r.keyword.length()).reversed());
         this.customBoxes = parsed;
     }
 
-    private static List<NpcEntry> createBuiltInNpcs() {
-        return List.of(
-                new NpcEntry("mindfire behemoth", "Mindfire Behemoth", "XBL", true, false),
-                new NpcEntry("invoke xvi", "Invoke XVI", "XBL", true, false),
-                new NpcEntry("attend ix", "\\\\ Attend IX //", "XBL", false, false),
-                new NpcEntry("impulse ii", "\\\\ Impulse II //", "XBL", false, false),
-                new NpcEntry("deadly battleray", "-=[ Deadly Battleray ]=-", "5-3", true, false),
-                new NpcEntry("uber battleray", "( Uber Battleray )", "5-3", true, false),
-                new NpcEntry("battleray", "-=[ Battleray ]=-", "5-3", true, false),
-                new NpcEntry("uber annihilator", "( Uber Annihilator )", "5-2", true, false),
-                new NpcEntry("annihilator", "-=[ Annihilator ]=-", "5-3", false, false),
-                new NpcEntry("uber barracuda", "( Uber Barracuda )", "5-3", true, false),
-                new NpcEntry("barracuda", "-=[ Barracuda ]=-", "5-3", false, false),
-                new NpcEntry("uber saboteur", "( Uber Saboteur )", "5-2", true, false),
-                new NpcEntry("saboteur", "-=[ Saboteur ]=-", "5-2", false, false),
-                new NpcEntry("uber interceptor", "( Uber Interceptor )", "5-2", true, false),
-                new NpcEntry("interceptor", "-=[ Interceptor ]=-", "5-2", false, false),
-                new NpcEntry("cubikon", "-=[ Cubikon ]=-", "X-6", true, false),
-                new NpcEntry("protegit", "-=[ Protegit ]=-", "X-6", true, false),
-                new NpcEntry("uber kristallon", "UberKristallon", "4-5", true, false),
-                new NpcEntry("uber kristallin", "UberKristallin", "4-5", true, false),
-                new NpcEntry("uber sibelonit", "UberSibelonit", "4-5", true, false),
-                new NpcEntry("uber sibelon", "UberSibelon", "4-5", true, false),
-                new NpcEntry("uber lordakium", "UberLordakium", "4-5", true, false),
-                new NpcEntry("uber devolarium", "UberDevolarium", "4-5", true, false),
-                new NpcEntry("uber saimon", "UberSaimon", "4-5", true, false),
-                new NpcEntry("uber mordon", "UberMordon", "4-5", true, false),
-                new NpcEntry("uber lordakia", "UberLordakia", "4-5", true, false),
-                new NpcEntry("uber streuner", "UberStreuner", "4-5", true, false),
-                new NpcEntry("boss kristallon", "..::{ Boss Kristallon }::..", "X-7", false, false),
-                new NpcEntry("boss kristallin", "..::{ Boss Kristallin }::..", "X-6", false, false),
-                new NpcEntry("boss sibelonit", "..::{ Boss Sibelonit }::..", "X-5", false, false),
-                new NpcEntry("boss sibelon", "..::{ Boss Sibelon }::..", "X-4", false, false),
-                new NpcEntry("boss lordakium", "..::{ Boss Lordakium }::..", "X-5", false, false),
-                new NpcEntry("boss devolarium", "..::{ Boss Devolarium }::..", "X-3", false, false),
-                new NpcEntry("boss saimon", "..::{ Boss Saimon }::..", "X-4", false, false),
-                new NpcEntry("boss mordon", "..::{ Boss Mordon }::..", "X-3", false, false),
-                new NpcEntry("boss lordakia", "..::{ Boss Lordakia }::..", "X-2", false, false),
-                new NpcEntry("boss streuner", "..::{ Boss Streuner }::..", "X-2", false, false),
-                new NpcEntry("kristallon", "-=[ Kristallon ]=-", "X-7", false, false),
-                new NpcEntry("kristallin", "-=[ Kristallin ]=-", "X-6", false, false),
-                new NpcEntry("sibelonit", "-=[ Sibelonit ]=-", "X-5", false, false),
-                new NpcEntry("sibelon", "-=[ Sibelon ]=-", "X-4", false, false),
-                new NpcEntry("lordakium", "-=[ Lordakium ]=-", "X-5", false, false),
-                new NpcEntry("devolarium", "-=[ Devolarium ]=-", "X-3", false, false),
-                new NpcEntry("saimon", "-=[ Saimon ]=-", "X-4", false, false),
-                new NpcEntry("mordon", "-=[ Mordon ]=-", "X-3", false, false),
-                new NpcEntry("lordakia", "-=[ Lordakia ]=-", "X-2", false, false),
-                new NpcEntry("StreuneR", "-=[ StreuneR ]=-", "X-8", false, true),
-                new NpcEntry("streuner", "-=[ Streuner ]=-", "X-1", false, false)
-        );
+    private static boolean matchesName(
+            final String cleanNeedle,
+            final String lowerNeedle,
+            final String fuzzyNeedle,
+            final boolean caseSensitive,
+            final String cleanDesc,
+            final String lowerDesc,
+            final String fuzzyDesc
+    ) {
+        if (caseSensitive) {
+            return containsWord(cleanDesc, cleanNeedle) || fuzzyDesc.contains(fuzzyNeedle);
+        }
+        if (containsWord(lowerDesc, lowerNeedle)) {
+            return true;
+        }
+        return fuzzyNeedle.length() >= MIN_FUZZY_SUBSTRING_LEN && fuzzyDesc.contains(fuzzyNeedle);
     }
 
-    private static Map<String, BoxMapping> createBuiltInBoxes() {
-        Map<String, BoxMapping> m = new LinkedHashMap<>();
-        m.put("palladium", new BoxMapping("ore_8", "5-3"));
-        m.put("паллади", new BoxMapping("ore_8", "5-3"));
-        m.put("rinusk", new BoxMapping("FROM_SHIP", "XBL"));
-        m.put("ринуск", new BoxMapping("FROM_SHIP", "XBL"));
-        m.put("gold booty", new BoxMapping("PIRATE_BOOTY_GOLD", "X-2"));
-        m.put("золотой трофей", new BoxMapping("PIRATE_BOOTY_GOLD", "X-2"));
-        m.put("blue booty", new BoxMapping("PIRATE_BOOTY_BLUE", "X-2"));
-        m.put("синий трофей", new BoxMapping("PIRATE_BOOTY_BLUE", "X-2"));
-        m.put("red booty", new BoxMapping("PIRATE_BOOTY_RED", "X-2"));
-        m.put("красный трофей", new BoxMapping("PIRATE_BOOTY_RED", "X-2"));
-        m.put("pirate booty", new BoxMapping("PIRATE_BOOTY", "X-2"));
-        m.put("пиратск", new BoxMapping("PIRATE_BOOTY", "X-2"));
-        m.put("cargo", new BoxMapping("FROM_SHIP", "X-2"));
-        m.put("грузов", new BoxMapping("FROM_SHIP", "X-2"));
-        m.put("bonus box", new BoxMapping("BONUS_BOX", "X-2"));
-        m.put("бонусн", new BoxMapping("BONUS_BOX", "X-2"));
-        m.put("prometium", new BoxMapping("ore_0", "X-1"));
-        m.put("прометиум", new BoxMapping("ore_0", "X-1"));
-        m.put("endurium", new BoxMapping("ore_1", "X-2"));
-        m.put("эндуриум", new BoxMapping("ore_1", "X-2"));
-        m.put("terbium", new BoxMapping("ore_2", "X-3"));
-        m.put("тербиум", new BoxMapping("ore_2", "X-3"));
-        m.put("mucosum", new BoxMapping("MUCOSUM", "X-2"));
-        m.put("мукосум", new BoxMapping("MUCOSUM", "X-2"));
-        m.put("scrapium", new BoxMapping("SCRAPIUM", "X-2"));
-        m.put("скрапиум", new BoxMapping("SCRAPIUM", "X-2"));
-        m.put("prismatium", new BoxMapping("PRISMATIUM", "X-2"));
-        m.put("призматиум", new BoxMapping("PRISMATIUM", "X-2"));
-        m.put("boltrum", new BoxMapping("BOLTRUM", "X-2"));
-        m.put("болтрум", new BoxMapping("BOLTRUM", "X-2"));
-        m.put("bifenon", new BoxMapping("BIFENON", "X-6"));
-        m.put("бифенон", new BoxMapping("BIFENON", "X-6"));
-        m.put("luminium", new BoxMapping("LUMINIUM", "X-5"));
-        m.put("люминиум", new BoxMapping("LUMINIUM", "X-5"));
-        return m;
+    private static boolean containsWord(final String haystack, final String needle) {
+        if (needle.isEmpty() || haystack.length() < needle.length()) {
+            return false;
+        }
+        int idx = haystack.indexOf(needle);
+        while (idx >= 0) {
+            boolean startOk = idx == 0 || !Character.isLetterOrDigit(haystack.charAt(idx - 1));
+            int end = idx + needle.length();
+            boolean endOk = end == haystack.length() || !Character.isLetterOrDigit(haystack.charAt(end));
+            if (startOk && endOk) {
+                return true;
+            }
+            idx = haystack.indexOf(needle, idx + 1);
+        }
+        return false;
+    }
+
+    private static boolean containsPhraseOrPlural(final String lowerDesc, final String phrase) {
+        if (containsWord(lowerDesc, phrase)) {
+            return true;
+        }
+        return containsWord(lowerDesc, phrase + "s") || containsWord(lowerDesc, phrase + "es");
+    }
+
+    private static String cleanText(final String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return NON_ALNUM_SPACE.matcher(raw).replaceAll(" ").trim();
     }
 
     public static final class NpcMatch {
         public final String darkbotName;
         public final String recommendedMap;
-        public final boolean raidBoss;
+        public final boolean disabledByConfig;
 
-        public NpcMatch(final String darkbotName, final String recommendedMap, final boolean raidBoss) {
+        public NpcMatch(final String darkbotName, final String recommendedMap, final boolean disabledByConfig) {
             this.darkbotName = darkbotName;
             this.recommendedMap = recommendedMap;
-            this.raidBoss = raidBoss;
+            this.disabledByConfig = disabledByConfig;
         }
     }
 
@@ -343,39 +538,163 @@ public final class MapNpcCatalog {
         }
     }
 
-    private static final class NpcEntry {
-        final String needle;
-        final String darkbotName;
-        final String defaultMapTemplate;
-        final boolean raidBoss;
-        final boolean caseSensitive;
+    interface CatalogSource {
+        Map<String, NpcInfo> getNpcInfos();
 
-        NpcEntry(
-                final String needle,
-                final String darkbotName,
-                final String defaultMapTemplate,
-                final boolean raidBoss,
-                final boolean caseSensitive
+        Collection<String> getBoxTypes();
+
+        Set<String> getCurrentMapNpcNames();
+
+        Set<String> getCurrentMapBoxTypes();
+
+        Optional<GameMap> findMapById(int mapId);
+
+        Optional<GameMap> findMapByName(String shortName);
+
+        boolean isAccessible(GameMap map);
+
+        GameMap getCurrentMap();
+
+        GameMap getWorkingMap();
+    }
+
+    private static final class DarkBotCatalogSource implements CatalogSource {
+        private final ConfigSetting<Map<String, NpcInfo>> npcInfosSetting;
+        private final ConfigSetting<Map<String, BoxInfo>> boxInfosSetting;
+        private final ConfigSetting<Integer> workingMapSetting;
+        private final StarSystemAPI starSystem;
+        private final EntitiesAPI entities;
+
+        DarkBotCatalogSource(
+                final ConfigAPI configApi,
+                final StarSystemAPI starSystem,
+                final EntitiesAPI entities
         ) {
-            this.needle = needle;
-            this.darkbotName = darkbotName;
-            this.defaultMapTemplate = defaultMapTemplate;
-            this.raidBoss = raidBoss;
-            this.caseSensitive = caseSensitive;
+            this.npcInfosSetting = configApi.requireConfig("loot.npc_infos");
+            this.boxInfosSetting = configApi.requireConfig("collect.box_infos");
+            this.workingMapSetting = configApi.requireConfig("general.working_map");
+            this.starSystem = starSystem;
+            this.entities = entities;
         }
 
-        boolean matches(final String raw, final String lower) {
-            return this.caseSensitive ? raw.contains(this.needle) : lower.contains(this.needle);
+        @Override
+        public Map<String, NpcInfo> getNpcInfos() {
+            Map<String, NpcInfo> value = this.npcInfosSetting.getValue();
+            return value != null ? value : Collections.emptyMap();
+        }
+
+        @Override
+        public Collection<String> getBoxTypes() {
+            Map<String, BoxInfo> value = this.boxInfosSetting.getValue();
+            return value != null ? value.keySet() : Collections.emptySet();
+        }
+
+        @Override
+        public Set<String> getCurrentMapNpcNames() {
+            Set<String> names = new LinkedHashSet<>();
+            for (Npc npc : this.entities.getNpcs()) {
+                if (npc != null && npc.getEntityInfo() != null && npc.getEntityInfo().getUsername() != null) {
+                    names.add(npc.getEntityInfo().getUsername());
+                }
+            }
+            return names;
+        }
+
+        @Override
+        public Set<String> getCurrentMapBoxTypes() {
+            Set<String> types = new LinkedHashSet<>();
+            for (Box box : this.entities.getBoxes()) {
+                if (box != null && box.getTypeName() != null) {
+                    types.add(box.getTypeName());
+                }
+            }
+            return types;
+        }
+
+        @Override
+        public Optional<GameMap> findMapById(final int mapId) {
+            return this.starSystem.findMap(mapId);
+        }
+
+        @Override
+        public Optional<GameMap> findMapByName(final String shortName) {
+            return this.starSystem.findMap(shortName);
+        }
+
+        @Override
+        public boolean isAccessible(final GameMap map) {
+            return map != null && this.starSystem.isAccessible(map);
+        }
+
+        @Override
+        public GameMap getCurrentMap() {
+            return this.starSystem.getCurrentMap();
+        }
+
+        @Override
+        public GameMap getWorkingMap() {
+            Integer id = this.workingMapSetting.getValue();
+            return id != null ? this.starSystem.findMap(id).orElse(null) : null;
         }
     }
 
-    private static final class BoxMapping {
-        final String boxType;
-        final String defaultMapTemplate;
+    private static final class NpcCandidate {
+        final String npcName;
+        final NpcInfo info;
+        final String recommendedMap;
+        final int fuzzyLength;
+        final boolean exactCase;
 
-        BoxMapping(final String boxType, final String defaultMapTemplate) {
+        NpcCandidate(
+                final String npcName,
+                final NpcInfo info,
+                final String recommendedMap,
+                final int fuzzyLength,
+                final boolean exactCase
+        ) {
+            this.npcName = npcName;
+            this.info = info;
+            this.recommendedMap = recommendedMap;
+            this.fuzzyLength = fuzzyLength;
+            this.exactCase = exactCase;
+        }
+
+        boolean isBetterThan(final NpcCandidate other) {
+            if (this.fuzzyLength != other.fuzzyLength) {
+                return this.fuzzyLength > other.fuzzyLength;
+            }
+            if (this.exactCase != other.exactCase) {
+                return this.exactCase;
+            }
+            return this.recommendedMap != null && other.recommendedMap == null;
+        }
+    }
+
+    private static final class CustomNpcRule {
+        final String darkbotName;
+        final String mapTemplate;
+        final String cleanName;
+        final String lowerName;
+        final String fuzzyName;
+
+        CustomNpcRule(final String darkbotName, final String mapTemplate) {
+            this.darkbotName = darkbotName;
+            this.mapTemplate = mapTemplate;
+            this.cleanName = cleanText(darkbotName);
+            this.lowerName = this.cleanName.toLowerCase(Locale.ROOT);
+            this.fuzzyName = StringUtils.fuzzyNpcName(darkbotName);
+        }
+    }
+
+    private static final class CustomBoxRule {
+        final String keyword;
+        final String boxType;
+        final String mapTemplate;
+
+        CustomBoxRule(final String keyword, final String boxType, final String mapTemplate) {
+            this.keyword = keyword;
             this.boxType = boxType;
-            this.defaultMapTemplate = defaultMapTemplate;
+            this.mapTemplate = mapTemplate;
         }
     }
 }

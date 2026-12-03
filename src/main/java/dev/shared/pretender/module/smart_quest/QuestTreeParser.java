@@ -214,17 +214,22 @@ public final class QuestTreeParser {
             final List<QuestStep> out
     ) {
         int order = out.size() + 1;
-        Optional<MapNpcCatalog.NpcMatch> npcOpt = this.catalog.matchNpc(desc, ctx.faction, ctx.cfg.custom.customNpcMaps);
+        Optional<MapNpcCatalog.NpcMatch> npcOpt = this.catalog.matchNpc(
+                desc, ctx.faction, ctx.cfg.safety, ctx.cfg.custom.customNpcMaps);
         if (npcOpt.isEmpty()) {
             out.add(this.unsafeStep(order, desc, "Unrecognized NPC: " + desc, avoidDeath));
             return;
         }
         MapNpcCatalog.NpcMatch npc = npcOpt.get();
-        if (ctx.cfg.safety.skipRaidBosses && npc.raidBoss) {
-            out.add(this.unsafeStep(order, desc, "Raid boss skipped: " + npc.darkbotName, avoidDeath));
+        if (npc.disabledByConfig) {
+            out.add(this.unsafeStep(order, desc, "NPC disabled in DarkBot config: " + npc.darkbotName, avoidDeath));
             return;
         }
         String mapToUse = effectiveMap != null ? effectiveMap : npc.recommendedMap;
+        if (mapToUse == null) {
+            out.add(this.unsafeStep(order, desc, "No safe map known for NPC: " + npc.darkbotName, avoidDeath));
+            return;
+        }
         Optional<String> mapUnsafe = this.checkMap(mapToUse, ctx);
         if (mapUnsafe.isPresent()) {
             out.add(this.unsafeStep(order, desc, mapUnsafe.get(), avoidDeath));
@@ -246,7 +251,8 @@ public final class QuestTreeParser {
             final List<QuestStep> out
     ) {
         int order = out.size() + 1;
-        Optional<MapNpcCatalog.BoxMatch> boxOpt = this.catalog.matchBoxOrOre(desc, ctx.faction, ctx.cfg.custom.customBoxMaps);
+        Optional<MapNpcCatalog.BoxMatch> boxOpt = this.catalog.matchBoxOrOre(
+                desc, ctx.faction, ctx.cfg.safety, ctx.cfg.custom.customBoxMaps);
         if (boxOpt.isEmpty()) {
             out.add(this.unsafeStep(order, desc, "Unrecognized collection target: " + desc, avoidDeath));
             return;
@@ -331,11 +337,11 @@ public final class QuestTreeParser {
             this.addCheckedSimpleStep(order, QuestActionType.WAIT_TIMER, "Timer", effectiveMap, req, desc, avoidDeath, ctx, out);
             return;
         }
-        if (this.catalog.matchNpc(desc, ctx.faction, ctx.cfg.custom.customNpcMaps).isPresent()) {
+        if (this.catalog.matchNpc(desc, ctx.faction, ctx.cfg.safety, ctx.cfg.custom.customNpcMaps).isPresent()) {
             this.addNpcStep(req, RequirementType.KILL_NPC, desc, effectiveMap, avoidDeath, ctx, out);
             return;
         }
-        if (this.catalog.matchBoxOrOre(desc, ctx.faction, ctx.cfg.custom.customBoxMaps).isPresent()) {
+        if (this.catalog.matchBoxOrOre(desc, ctx.faction, ctx.cfg.safety, ctx.cfg.custom.customBoxMaps).isPresent()) {
             this.addCollectStep(req, desc, effectiveMap, avoidDeath, ctx, out);
             return;
         }

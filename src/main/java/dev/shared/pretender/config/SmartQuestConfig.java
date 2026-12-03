@@ -28,8 +28,8 @@ public class SmartQuestConfig {
         @Option("pretender.smart_quest.safety.allow_bl_maps")
         public boolean allowBlMaps = true;
 
-        @Option("pretender.smart_quest.safety.skip_raid_bosses")
-        public boolean skipRaidBosses = true;
+        @Option("pretender.smart_quest.safety.only_enabled_npcs")
+        public boolean onlyEnabledNpcs = false;
     }
 
     public static class CustomCatalogConfig {
