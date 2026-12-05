@@ -33,9 +33,6 @@ import eu.darkbot.api.managers.BotAPI;
  */
 public final class SweeperSchedule implements API.Singleton {
     private static final long NEVER = Long.MAX_VALUE;
-    private static final String ON_GAIN = "when resources are received";
-    private static final String ON_RELOAD = "when the game is reloaded";
-    private static final String ON_GAIN_OR_RELOAD = "when resources are received or the game is reloaded";
 
     private final BotAPI bot;
     /** Status row lines for the last module state; immutable, empty until the first check. */
@@ -44,10 +41,7 @@ public final class SweeperSchedule implements API.Singleton {
     /** Zero at first, so that the first check is due as soon as the bot runs. */
     private volatile long soonAt;
     private volatile long gainAt = NEVER;
-    /** Set at the maximum level when the season end could not be read; see {@link #waitsForReload()}. */
-    private volatile boolean checkOnReload;
-    /** What the next check waits for when no time is set, for the status row. */
-    private volatile String idleTrigger = ON_GAIN;
+    private volatile IdleTrigger idleTrigger = IdleTrigger.GAIN;
 
     // Main thread only
     /** Module state as of the last completed check; {@code null} while it is unknown. */
@@ -105,11 +99,11 @@ public final class SweeperSchedule implements API.Singleton {
      * @param snapshot the module state the cycle ended with
      */
     void planAfter(final SweeperSnapshot snapshot) {
-        this.remember(snapshot, snapshot.isBuilding() ? ScheduleTime.randomInMinuteAfter(snapshot.endsAt()) : NEVER);
-        if (snapshot.isMax()) {
-            this.checkOnReload = true;
-            this.idleTrigger = ON_RELOAD;
-        }
+        this.remember(
+                snapshot,
+                snapshot.isBuilding() ? ScheduleTime.randomInMinuteAfter(snapshot.endsAt()) : NEVER,
+                snapshot.isMax() ? IdleTrigger.RELOAD : IdleTrigger.GAIN
+        );
     }
 
     /**
@@ -119,17 +113,20 @@ public final class SweeperSchedule implements API.Singleton {
      * @param msUntilSeasonEnd time until the season ends, in milliseconds
      */
     void planSeasonEnd(final SweeperSnapshot snapshot, final long msUntilSeasonEnd) {
-        this.remember(snapshot, ScheduleTime.randomInMinuteAfter(System.currentTimeMillis() + msUntilSeasonEnd));
+        this.remember(
+                snapshot,
+                ScheduleTime.randomInMinuteAfter(System.currentTimeMillis() + msUntilSeasonEnd),
+                IdleTrigger.GAIN
+        );
     }
 
     /**
      * Keeps the state a cycle ended with. Gains from before the cycle are contained in it, so the
      * check they asked for is dropped; the behavior counts gains from during the cycle afterwards.
      */
-    private void remember(final SweeperSnapshot snapshot, final long checkAt) {
+    private void remember(final SweeperSnapshot snapshot, final long checkAt, final IdleTrigger trigger) {
         this.plannedAt = checkAt;
-        this.checkOnReload = false;
-        this.idleTrigger = ON_GAIN;
+        this.idleTrigger = trigger;
         this.gainAt = NEVER;
         this.received = 0;
         this.last = snapshot;
@@ -159,11 +156,11 @@ public final class SweeperSchedule implements API.Singleton {
         return this.add(SweeperSnapshot::isBuilding, "Xyralith", amount, at);
     }
 
+    // TODO: deferring gain checks while in a Trinity Trials arena (map ids 499-508) could save window openings during a run
     /**
      * Counts a gain of the currency the last state waits for. A check is asked for once the
      * expected balance covers the last known price; with no known state, at once.
      */
-    // TODO: deferring gain checks while in a Trinity Trials arena (map ids 499-508) could save window openings during a run
     private Optional<String> add(final Predicate<SweeperSnapshot> waitsForIt,
                                  final String currency,
                                  final int amount,
@@ -202,8 +199,7 @@ public final class SweeperSchedule implements API.Singleton {
     void forgetState() {
         this.last = null;
         this.received = 0;
-        this.checkOnReload = true;
-        this.idleTrigger = ON_GAIN_OR_RELOAD;
+        this.idleTrigger = IdleTrigger.GAIN_OR_RELOAD;
         this.publishState();
     }
 
@@ -212,7 +208,7 @@ public final class SweeperSchedule implements API.Singleton {
      *         maximum level with no readable season end, or while the module state is unknown
      */
     boolean waitsForReload() {
-        return this.checkOnReload;
+        return this.idleTrigger.onReload;
     }
 
     private long nextCheckAt() {
@@ -236,8 +232,25 @@ public final class SweeperSchedule implements API.Singleton {
             return "when the bot is started";
         }
         if (at == NEVER) {
-            return this.idleTrigger;
+            return this.idleTrigger.description;
         }
         return at <= System.currentTimeMillis() ? "now" : "~" + ScheduleTime.roundedUp(at);
+    }
+
+    /** What the next check waits for while no time is set. */
+    private enum IdleTrigger {
+        GAIN("when resources are received", false),
+        RELOAD("when the game is reloaded", true),
+        GAIN_OR_RELOAD("when resources are received or the game is reloaded", true);
+
+        /** Shown in the status row and the log. */
+        private final String description;
+        /** Whether a game reload asks for a check; see {@link #waitsForReload()}. */
+        private final boolean onReload;
+
+        IdleTrigger(final String description, final boolean onReload) {
+            this.description = description;
+            this.onReload = onReload;
+        }
     }
 }
