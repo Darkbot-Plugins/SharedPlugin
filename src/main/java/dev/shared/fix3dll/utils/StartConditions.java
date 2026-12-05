@@ -20,7 +20,7 @@ import eu.darkbot.api.managers.HeroAPI;
  * The reason is logged only when it changes, so a long wait does not flood the log.
  *
  * <p>Only conditions that concern every window automation live here; a feature with a rule of
- * its own checks it first and reports it through {@link #waitFor(String)}.
+ * its own passes it to {@link #allow(Supplier)}, which checks it after the common ones.
  */
 public final class StartConditions {
     private final BotAPI bot;
@@ -76,16 +76,6 @@ public final class StartConditions {
      */
     public boolean allow(final Supplier<Optional<String>> featureBlocker) {
         return this.report(this.firstBlocker().or(featureBlocker).orElse(""));
-    }
-
-    /**
-     * Reports a reason of the feature's own that keeps the cycle from starting, logged the same way as the common ones.
-     * @param reason short description for the log
-     * @return always {@code false}, so the call can stand in for {@link #allow()}
-     */
-    public boolean waitFor(final String reason) {
-        this.report(reason);
-        return false;
     }
 
     /**

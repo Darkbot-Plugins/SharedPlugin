@@ -127,7 +127,7 @@ final class SweeperSnapshot {
      * @return {@code true} if the balance plus what was received covers the price
      */
     boolean isAffordableWith(final int received) {
-        return this.price > 0 && this.owned + received >= this.price;
+        return this.owned + received >= this.price;
     }
 
     /**

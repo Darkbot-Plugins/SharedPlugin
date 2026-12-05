@@ -244,12 +244,19 @@ public final class AutoDispatch implements Behavior, Configurable<AutoDispatchCo
     }
 
     /**
-     * The common start conditions plus the feature's own: optionally, not inside a galaxy gate.
+     * The common start conditions, then the feature's own.
      */
     private boolean mayStart() {
+        return this.startConditions.allow(this::ggBlocker);
+    }
+
+    /**
+     * @return the reason not to start inside a galaxy gate if that is not wanted, or empty
+     */
+    private Optional<String> ggBlocker() {
         return this.config.onlyOutsideGg && this.hero.getMap().isGG()
-                ? this.startConditions.waitFor("inside a galaxy gate")
-                : this.startConditions.allow();
+                ? Optional.of("inside a galaxy gate")
+                : Optional.empty();
     }
 
     /**
