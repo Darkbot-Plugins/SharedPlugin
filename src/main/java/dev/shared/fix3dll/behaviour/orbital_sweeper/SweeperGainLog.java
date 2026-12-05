@@ -1,7 +1,5 @@
 package dev.shared.fix3dll.behaviour.orbital_sweeper;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -14,8 +12,6 @@ import eu.darkbot.api.events.EventHandler;
 import eu.darkbot.api.events.Listener;
 import eu.darkbot.api.managers.GameLogAPI;
 import eu.darkbot.api.managers.GameResourcesAPI;
-import eu.darkbot.util.TimeUtils;
-import eu.darkbot.util.Timer;
 
 /**
  * Reports the Quantum Prisms and Xyralith received, as announced in the game log, e.g.
@@ -24,11 +20,10 @@ import eu.darkbot.util.Timer;
  * <p>The lines are localized: the game fills the template {@value #TEMPLATE_KEY} with the full
  * name of the item, so both are looked up in DarkBot's translations.
  *
- * <p>The translations are loaded a few seconds after the game; until then, lines are kept and
- * matched once they are. The lookup is retried {@link #MAX_RETRIES} times, a minute apart. If it
- * still fails, the kept lines are dropped and gains are not reported until the feature is loaded
- * again; the behavior then relies on its other checks. A change of the game language starts the
- * lookup over.
+ * <p>DarkBot sets the game language only once the translations of that language are loaded, so
+ * they are looked up once per language, as soon as it is known. If something is missing, gains
+ * are not reported in that language and the behavior relies on its other checks. Lines that
+ * arrive before the translations are loaded are not matched.
  *
  * <p>Log events arrive on the bot's main thread, the one that ticks the behavior. The class is
  * public because DarkBot calls {@link #onLogMessage} through reflection.
@@ -41,8 +36,6 @@ public final class SweeperGainLog implements Listener {
     private static final String TYPE = "%TYPE%";
     /** A number with the thousands separators of any language, e.g. {@code 1,280} or {@code 1.280}. */
     private static final String COUNT_GROUP = "(\\d[\\d.,]*)";
-    private static final long RETRY_MS = TimeUtils.MINUTE;
-    private static final int MAX_RETRIES = 3;
 
     /** Receives one kind of resource. */
     interface Gain {
@@ -58,15 +51,11 @@ public final class SweeperGainLog implements Listener {
     private final Gain prisms;
     private final Gain xyralith;
     private final Consumer<String> log;
-    private final Timer retry = Timer.get();
-    /** Lines that arrived while the translations were not loaded yet. */
-    private final List<Line> pending = new ArrayList<>();
 
-    /** Empty until the translations have been found. */
-    private Optional<LinePatterns> patterns = Optional.empty();
-    private int retries;
-    /** Whether lines are kept for later: only while the translations are not loaded at all. */
-    private boolean keeping;
+    /** Language the translations were last looked up in; {@code null} until it is known. */
+    private Locale lookedUp;
+    /** {@code null} until the translations have been found in the current language. */
+    private LinePatterns patterns;
 
     /**
      * @param api      source of the translations
@@ -89,80 +78,43 @@ public final class SweeperGainLog implements Listener {
 
     @EventHandler
     public void onLogMessage(final GameLogAPI.LogMessageEvent event) {
-        if (!this.active.getAsBoolean()) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        if (this.patterns.isPresent()) {
-            this.match(this.patterns.get(), event.getMessage(), now);
-        } else if (this.keeping) {
-            this.pending.add(new Line(event.getMessage(), now));
+        if (this.patterns != null && this.active.getAsBoolean()) {
+            this.match(this.patterns, event.getMessage(), System.currentTimeMillis());
         }
     }
 
     /**
-     * Looks the translations up while they are missing; to be called on every tick.
+     * Looks the translations up once the game language is known and again whenever it changes;
+     * to be called on every tick.
      */
     void tick() {
         if (!this.active.getAsBoolean()) {
             return;
         }
-        if (this.patterns.filter(found -> !found.language.equals(this.resources.getLanguage())).isPresent()) {
-            this.reset();
+        Locale language = this.resources.getLanguage();
+        if (language != null && !language.equals(this.lookedUp)) {
+            this.lookedUp = language;
+            this.patterns = this.lookUp();
         }
-        if (this.patterns.isEmpty() && this.retries <= MAX_RETRIES && this.retry.isInactive()) {
-            this.lookUp();
-        }
-    }
-
-    private void lookUp() {
-        Optional<Locale> current = Optional.ofNullable(this.resources.getLanguage());
-        Optional<String> template = this.resources.findTranslation(TEMPLATE_KEY);
-        Optional<String> prismName = this.resources.findTranslation(PRISM_NAME_KEY);
-        Optional<String> xyralithName = this.resources.findTranslation(XYRALITH_NAME_KEY);
-        if (current.isPresent() && template.filter(SweeperGainLog::isUsable).isPresent()
-                && prismName.isPresent() && xyralithName.isPresent()) {
-            this.log.accept("recognising resource gains as '" + prismName.get() + "' and '" + xyralithName.get() + "'"
-                    + (this.pending.isEmpty() ? "" : " (" + this.pending.size() + " log lines kept while loading)"));
-            this.use(new LinePatterns(
-                    current.get(),
-                    linePattern(template.get(), prismName.get()),
-                    linePattern(template.get(), xyralithName.get())
-            ));
-        } else {
-            this.failed(template.isEmpty());
-        }
-    }
-
-    private void use(final LinePatterns found) {
-        this.patterns = Optional.of(found);
-        this.pending.forEach(line -> this.match(found, line.text, line.at));
-        this.pending.clear();
     }
 
     /**
-     * @param noTranslations whether the translations are not loaded at all, as opposed to
-     *                       loaded without what is needed, which waiting does not change
+     * @return the patterns of the gain lines, or {@code null} if a translation is missing, which is logged
      */
-    private void failed(final boolean noTranslations) {
-        this.retries++;
-        if (this.retries <= MAX_RETRIES) {
-            this.keeping = noTranslations;
-            this.retry.activate(RETRY_MS);
-            return;
+    private LinePatterns lookUp() {
+        Optional<String> template = this.resources.findTranslation(TEMPLATE_KEY).filter(SweeperGainLog::isUsable);
+        Optional<String> prismName = this.resources.findTranslation(PRISM_NAME_KEY);
+        Optional<String> xyralithName = this.resources.findTranslation(XYRALITH_NAME_KEY);
+        if (template.isEmpty() || prismName.isEmpty() || xyralithName.isEmpty()) {
+            this.log.accept("item names or the gain message are missing from the game translations, "
+                    + "resource gains are not tracked");
+            return null;
         }
-        this.keeping = false;
-        this.pending.clear();
-        this.log.accept(noTranslations
-                ? "game translations were not loaded, resource gains are not tracked"
-                : "item names or the gain message are missing from the game translations, resource gains are not tracked");
-    }
-
-    private void reset() {
-        this.patterns = Optional.empty();
-        this.retries = 0;
-        this.keeping = false;
-        this.retry.disarm();
+        this.log.accept("recognising resource gains as '" + prismName.get() + "' and '" + xyralithName.get() + "'");
+        return new LinePatterns(
+                linePattern(template.get(), prismName.get()),
+                linePattern(template.get(), xyralithName.get())
+        );
     }
 
     private void match(final LinePatterns found, final String text, final long at) {
@@ -207,26 +159,14 @@ public final class SweeperGainLog implements Listener {
         return Pattern.compile(Pattern.quote(parts[0]) + COUNT_GROUP + Pattern.quote(parts[1]));
     }
 
-    /** Patterns of the two gain lines, in the language they were built for. */
+    /** Patterns of the two gain lines. */
     private static final class LinePatterns {
-        private final Locale language;
         private final Pattern prism;
         private final Pattern xyralith;
 
-        private LinePatterns(final Locale language, final Pattern prism, final Pattern xyralith) {
-            this.language = language;
+        private LinePatterns(final Pattern prism, final Pattern xyralith) {
             this.prism = prism;
             this.xyralith = xyralith;
-        }
-    }
-
-    private static final class Line {
-        private final String text;
-        private final long at;
-
-        private Line(final String text, final long at) {
-            this.text = text;
-            this.at = at;
         }
     }
 }
