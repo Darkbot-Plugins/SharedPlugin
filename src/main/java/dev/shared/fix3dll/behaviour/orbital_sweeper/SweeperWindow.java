@@ -1,7 +1,5 @@
 package dev.shared.fix3dll.behaviour.orbital_sweeper;
 
-import java.util.Optional;
-
 import dev.shared.fix3dll.utils.FeatureMenu;
 
 import eu.darkbot.api.PluginAPI;
@@ -66,11 +64,12 @@ final class SweeperWindow {
      *         {@code false} outside of the Trinity Trials season, for example
      */
     boolean isAvailable() {
-        return this.gui().isPresent() || this.menu.iconOf(KEY).isPresent();
+        return this.screen.getGui(KEY) != null || this.menu.iconOf(KEY).isPresent();
     }
 
     boolean isOpen() {
-        return this.gui().map(Gui::isVisible).orElse(false);
+        Gui gui = this.screen.getGui(KEY);
+        return gui != null && gui.isVisible();
     }
 
     /**
@@ -89,12 +88,12 @@ final class SweeperWindow {
      * @return {@code true} once the window is shown and its opening animation has finished
      */
     boolean open() {
-        Optional<Gui> gui = this.gui();
+        Gui gui = this.screen.getGui(KEY);
         if (this.iconClicked) {
-            return gui.filter(Gui::isVisible).map(window -> window.setVisible(true)).orElse(false);
+            return gui != null && gui.isVisible() && gui.setVisible(true);
         }
-        if (gui.isPresent()) {
-            return gui.get().setVisible(true);
+        if (gui != null) {
+            return gui.setVisible(true);
         }
         this.menu.iconOf(KEY).ifPresent(this::clickIcon);
         return false;
@@ -110,7 +109,8 @@ final class SweeperWindow {
      *         if the game does not know the window at all
      */
     boolean close() {
-        return this.gui().map(gui -> gui.setVisible(false)).orElse(true);
+        Gui gui = this.screen.getGui(KEY);
+        return gui == null || gui.setVisible(false);
     }
 
     /**
@@ -140,12 +140,11 @@ final class SweeperWindow {
     }
 
     private boolean clickWhenOpen(final int x, final int y) {
-        Optional<Gui> gui = this.gui().filter(window -> window.setVisible(true));
-        gui.ifPresent(window -> window.click(x, y));
-        return gui.isPresent();
-    }
-
-    private Optional<Gui> gui() {
-        return Optional.ofNullable(this.screen.getGui(KEY));
+        Gui gui = this.screen.getGui(KEY);
+        if (gui == null || !gui.setVisible(true)) {
+            return false;
+        }
+        gui.click(x, y);
+        return true;
     }
 }

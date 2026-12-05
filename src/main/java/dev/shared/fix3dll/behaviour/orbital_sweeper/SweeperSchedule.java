@@ -50,7 +50,8 @@ public final class SweeperSchedule implements API.Singleton {
     private volatile String idleTrigger = ON_GAIN;
 
     // Main thread only
-    private Optional<SweeperSnapshot> last = Optional.empty();
+    /** Module state as of the last completed check; {@code null} while it is unknown. */
+    private SweeperSnapshot last;
     /** Units of the currency the last state waits for, received since it was read. */
     private int received;
 
@@ -131,7 +132,7 @@ public final class SweeperSchedule implements API.Singleton {
         this.idleTrigger = ON_GAIN;
         this.gainAt = NEVER;
         this.received = 0;
-        this.last = Optional.of(snapshot);
+        this.last = snapshot;
         this.publishState();
     }
 
@@ -167,12 +168,12 @@ public final class SweeperSchedule implements API.Singleton {
                                  final String currency,
                                  final int amount,
                                  final long at) {
-        if (this.last.isEmpty()) {
+        if (this.last == null) {
             this.requestCheck(at);
             return Optional.of("received " + amount + " " + currency + ", module state unknown - next check "
                     + this.describeNextCheck());
         }
-        return this.last.filter(waitsForIt).map(waiting -> this.count(waiting, currency, amount, at));
+        return waitsForIt.test(this.last) ? Optional.of(this.count(this.last, currency, amount, at)) : Optional.empty();
     }
 
     private String count(final SweeperSnapshot waiting, final String currency, final int amount, final long at) {
@@ -191,7 +192,7 @@ public final class SweeperSchedule implements API.Singleton {
     }
 
     private void publishState() {
-        this.state = this.last.map(snapshot -> snapshot.statusLines(this.received)).orElse(List.of());
+        this.state = this.last == null ? List.of() : this.last.statusLines(this.received);
     }
 
     /**
@@ -199,7 +200,7 @@ public final class SweeperSchedule implements API.Singleton {
      * reload then asks for a check. A check planned for later stays.
      */
     void forgetState() {
-        this.last = Optional.empty();
+        this.last = null;
         this.received = 0;
         this.checkOnReload = true;
         this.idleTrigger = ON_GAIN_OR_RELOAD;
