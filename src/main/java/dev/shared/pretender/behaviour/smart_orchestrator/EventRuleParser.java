@@ -12,14 +12,18 @@ import java.util.Set;
  * DarkOrbit event profile directly in the GUI without editing Java code.
  *
  * Syntax (semicolon-separated, ordered by priority):
- *   profile@hours:minStart-minEnd
+ *   profile@hours[:minStart-minEnd]
  * Examples:
- *   greed@9,11,16,19,20,22:0-11; mimesis@10-23:0-4
+ *   greed@9,11,16,19,20,22:0-11; mimesis@22-2:0-4
  *   new_event@14,18,21:0-15
  *   dse@*
+ *
+ * Note: instances cache the last parsed rule string and are intended for single-threaded
+ * use on the DarkBot game tick thread only (not thread-safe).
  */
 public final class EventRuleParser {
 
+    // Game-thread-only cache to avoid re-parsing unchanged GUI strings on every tick.
     private String cachedRaw = null;
     private List<EventWindowRule> cachedRules = Collections.emptyList();
 
@@ -34,10 +38,17 @@ public final class EventRuleParser {
             return this.cachedRules;
         }
         List<EventWindowRule> list = new ArrayList<>();
-        for (String entry : normalized.split("[;\\r\\n]+")) {
-            EventWindowRule rule = this.parseSingleRule(entry.trim());
+        for (String rawEntry : normalized.split("[;\\r\\n]+")) {
+            String entry = rawEntry.trim();
+            if (entry.isEmpty()) {
+                continue;
+            }
+            EventWindowRule rule = this.parseSingleRule(entry);
             if (rule != null) {
                 list.add(rule);
+            } else {
+                System.out.println("SmartOrchestrator: ignoring invalid rule '" + entry
+                        + "' (expected profile@hours[:minStart-minEnd])");
             }
         }
         this.cachedRules = Collections.unmodifiableList(list);
@@ -76,40 +87,56 @@ public final class EventRuleParser {
     }
 
     private Set<Integer> parseHours(final String spec) {
+        if (spec.isEmpty()) {
+            return Collections.emptySet();
+        }
         if ("*".equals(spec)) {
             return allHours();
         }
         Set<Integer> hours = new HashSet<>();
-        for (String token : spec.split(",")) {
+        for (String token : spec.split(",", -1)) {
             String t = token.trim();
             if (t.isEmpty()) {
-                continue;
+                return Collections.emptySet();
             }
             if (t.contains("-")) {
-                this.addHourRange(t, hours);
+                if (!this.addHourRange(t, hours)) {
+                    return Collections.emptySet();
+                }
             } else {
                 Integer val = this.parseIntBounded(t, 0, 23);
-                if (val != null) {
-                    hours.add(val);
+                if (val == null) {
+                    return Collections.emptySet();
                 }
+                hours.add(val);
             }
         }
         return hours;
     }
 
-    private void addHourRange(final String rangeToken, final Set<Integer> out) {
-        String[] bounds = rangeToken.split("-", 2);
-        if (bounds.length < 2) {
-            return;
+    private boolean addHourRange(final String rangeToken, final Set<Integer> out) {
+        String[] bounds = rangeToken.split("-", -1);
+        if (bounds.length != 2) {
+            return false;
         }
         Integer start = this.parseIntBounded(bounds[0].trim(), 0, 23);
         Integer end = this.parseIntBounded(bounds[1].trim(), 0, 23);
-        if (start == null || end == null || start > end) {
-            return;
+        if (start == null || end == null) {
+            return false;
         }
-        for (int h = start; h <= end; h++) {
-            out.add(h);
+        if (start <= end) {
+            for (int h = start; h <= end; h++) {
+                out.add(h);
+            }
+        } else {
+            for (int h = start; h < 24; h++) {
+                out.add(h);
+            }
+            for (int h = 0; h <= end; h++) {
+                out.add(h);
+            }
         }
+        return true;
     }
 
     private int[] parseMinuteRange(final String spec) {
@@ -117,8 +144,8 @@ public final class EventRuleParser {
             return new int[]{0, 59};
         }
         if (spec.contains("-")) {
-            String[] bounds = spec.split("-", 2);
-            if (bounds.length < 2) {
+            String[] bounds = spec.split("-", -1);
+            if (bounds.length != 2) {
                 return null;
             }
             Integer start = this.parseIntBounded(bounds[0].trim(), 0, 59);

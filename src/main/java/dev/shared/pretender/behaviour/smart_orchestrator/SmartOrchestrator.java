@@ -16,6 +16,7 @@ import eu.darkbot.api.extensions.Behavior;
 import eu.darkbot.api.extensions.Configurable;
 import eu.darkbot.api.extensions.Feature;
 import eu.darkbot.api.extensions.InstructionProvider;
+import eu.darkbot.api.extensions.Module;
 import eu.darkbot.api.game.entities.Ship;
 import eu.darkbot.api.game.other.GameMap;
 import eu.darkbot.api.managers.AttackAPI;
@@ -25,6 +26,9 @@ import eu.darkbot.api.managers.EntitiesAPI;
 import eu.darkbot.api.managers.HeroAPI;
 import eu.darkbot.api.managers.QuestAPI;
 import eu.darkbot.api.managers.QuestAPI.Requirement.RequirementType;
+import eu.darkbot.shared.modules.CollectorModule;
+import eu.darkbot.shared.modules.LootCollectorModule;
+import eu.darkbot.shared.modules.LootModule;
 import eu.darkbot.util.Timer;
 
 @Feature(
@@ -38,6 +42,13 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
             RequirementType.DAMAGE_PLAYERS,
             RequirementType.DAMAGE_ENEMY_PLAYERS,
             RequirementType.STEAL
+    );
+
+    private static final Set<String> LEGACY_ROAMING_MODULES = Set.of(
+            "com.github.manolo8.darkbot.modules.LootModule",
+            "com.github.manolo8.darkbot.modules.CollectorModule",
+            "com.github.manolo8.darkbot.modules.LootNCollectorModule",
+            "com.github.manolo8.darkbot.modules.DummyModule"
     );
 
     private final BotAPI bot;
@@ -69,13 +80,13 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
     @Override
     public String instructions() {
         return "Priority profile switcher:\n"
-                + "1. Custom event window rules (format: profile@hours:minStart-minEnd; ...)\n"
-                + "   Example: greed@9,11,16,19,20,22:0-11; mimesis@10-23:0-4\n"
-                + "2. Active safe PvE quest -> Quest Profile\n"
+                + "1. Custom event window rules (format: profile@hours[:minStart-minEnd]; ...)\n"
+                + "   Example: greed@9,11,16,19,20,22:0-11; mimesis@22-2:0-4\n"
+                + "2. Active safe PvE quest -> Quest Profile (requires accepted quest visible in the in-game quest tracker or open Quest Giver)\n"
                 + "3. Optional continuous event profile (e.g. DSE / Astral)\n"
                 + "4. Base farm profile (e.g. BL / Palladium)\n"
-                + "Enable this behavior with matching rules in each profile you want to switch back from.\n"
-                + "Never interrupts Galaxy Gates, active combat, incoming fire, map travel, or captcha.";
+                + "Enable on roaming farm profiles; dedicated modules (Spaceball, Simple Galaxy Gate) switch back via their own finish profile.\n"
+                + "Never interrupts Galaxy Gates, non-roaming modules (by default), temporal modules, combat, incoming fire, or captcha.";
     }
 
     @Override
@@ -83,7 +94,7 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
         if (!this.canCheckNow()) {
             return;
         }
-        this.checkTimer.activate(Math.max(10, this.config.checkIntervalSeconds) * 1000L);
+        this.checkTimer.activate(this.config.checkIntervalSeconds * 1000L);
 
         boolean hasQuest = this.hasEligibleQuest();
         Collection<String> available = this.configApi.getConfigProfiles();
@@ -96,7 +107,8 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
             return false;
         }
         if (CaptchaBoxDetector.hasCaptchaBoxes(this.entities)
-                || TemporalModuleDetector.using(this.bot).isMapModule()) {
+                || TemporalModuleDetector.using(this.bot).isTemporal()
+                || !this.isSwitchableModule(this.bot.getModule())) {
             return false;
         }
         GameMap currentMap = this.hero.getMap();
@@ -107,6 +119,31 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
             return false;
         }
         return !this.isUnderAttack();
+    }
+
+    private boolean isSwitchableModule(final Module activeModule) {
+        if (activeModule == null) {
+            return true;
+        }
+        String configuredModule = this.configApi.getConfigValue("general.current_module");
+        if (configuredModule != null && !configuredModule.isEmpty()) {
+            String activeName = activeModule.getClass().getName();
+            String activeCanonical = activeModule.getClass().getCanonicalName();
+            if (!configuredModule.equals(activeName) && !configuredModule.equals(activeCanonical)) {
+                return false;
+            }
+        }
+        if (this.config.onlyRoamingModules) {
+            return isRoamingModule(activeModule);
+        }
+        return true;
+    }
+
+    private static boolean isRoamingModule(final Module module) {
+        return module instanceof LootModule
+                || module instanceof CollectorModule
+                || module instanceof LootCollectorModule
+                || LEGACY_ROAMING_MODULES.contains(module.getClass().getName());
     }
 
     private boolean isUnderAttack() {
@@ -124,21 +161,26 @@ public final class SmartOrchestrator implements Behavior, Configurable<SmartOrch
             return;
         }
         System.out.println("SmartOrchestrator: Switching to profile '" + target + "' (" + decision.reason + ")");
-        this.configApi.setConfigProfile(target);
+        try {
+            this.configApi.setConfigProfile(target);
+        } catch (RuntimeException ex) {
+            System.out.println("SmartOrchestrator: could not switch to profile '" + target + "': " + ex.getMessage());
+        }
     }
 
     private boolean hasEligibleQuest() {
-        if (this.config == null || this.config.quests == null || !this.config.quests.prioritizeQuests) {
+        if (this.config.quests == null || !this.config.quests.prioritizeQuests) {
             return false;
         }
-        if (this.isQuestEligible(this.questApi.getDisplayedQuest())) {
+        if (this.questApi.isQuestGiverOpen()
+                && this.isQuestEligible(this.questApi.getSelectedQuest())) {
             return true;
         }
-        return this.isQuestEligible(this.questApi.getSelectedQuest());
+        return this.isQuestEligible(this.questApi.getDisplayedQuest());
     }
 
     private boolean isQuestEligible(final QuestAPI.Quest quest) {
-        if (quest == null || quest.isCompleted()) {
+        if (quest == null || !quest.isActive() || quest.isCompleted()) {
             return false;
         }
         if (this.config.quests.skipPvpQuests && this.containsPvpRequirement(quest.getRequirements())) {

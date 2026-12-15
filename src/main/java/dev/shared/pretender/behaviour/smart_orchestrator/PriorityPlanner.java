@@ -7,9 +7,9 @@ import java.util.List;
 import dev.shared.pretender.config.SmartOrchestratorConfig;
 
 /**
- * Selects the highest-value bot profile for the current server time:
+ * Pure priority decision function selecting the highest-value bot profile for the current server time:
  * 1. First matching custom scheduled event window whose profile exists
- * 2. Active safe PvE quest (when prioritizeQuests is enabled and questProfile exists)
+ * 2. Active safe PvE quest (when hasActionableQuest is true and questProfile exists)
  * 3. Optional continuous event profile (e.g. DSE / Astral)
  * 4. Base farm profile (e.g. BL / Palladium)
  */
@@ -23,10 +23,10 @@ public final class PriorityPlanner {
             final boolean hasActionableQuest,
             final Collection<String> availableProfiles
     ) {
-        if (cfg == null || !cfg.enabled) {
-            return new Decision(null, "Orchestrator disabled");
+        if (cfg == null) {
+            return new Decision(null, "Missing configuration");
         }
-        LocalDateTime serverTime = localNow.plusHours(cfg.serverTimeOffsetHours);
+        LocalDateTime serverTime = localNow.plusMinutes(cfg.serverTimeOffsetMinutes);
 
         if (cfg.events != null) {
             List<EventRuleParser.EventWindowRule> rules = this.ruleParser.parse(cfg.events.eventRules);
@@ -36,7 +36,7 @@ public final class PriorityPlanner {
                 }
             }
         }
-        if (cfg.quests != null && cfg.quests.prioritizeQuests && hasActionableQuest
+        if (hasActionableQuest && cfg.quests != null
                 && this.isAvailable(cfg.quests.questProfile, availableProfiles)) {
             return new Decision(cfg.quests.questProfile, "Active quest available");
         }

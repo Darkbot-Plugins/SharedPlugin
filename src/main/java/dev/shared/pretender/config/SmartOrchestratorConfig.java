@@ -17,8 +17,11 @@ public class SmartOrchestratorConfig {
     public int checkIntervalSeconds = 30;
 
     @Option("pretender.smart_orchestrator.server_time_offset")
-    @Number(min = -12, max = 12, step = 1)
-    public int serverTimeOffsetHours = 0;
+    @Number(min = -840, max = 840, step = 15)
+    public int serverTimeOffsetMinutes = 0;
+
+    @Option("pretender.smart_orchestrator.only_roaming_modules")
+    public boolean onlyRoamingModules = true;
 
     @Option("pretender.smart_orchestrator.base_farm_profile")
     @Dropdown(options = ProfileNames.class)
@@ -41,7 +44,7 @@ public class SmartOrchestratorConfig {
 
     public static class QuestRuleConfig {
         @Option("pretender.smart_orchestrator.quests.prioritize")
-        public boolean prioritizeQuests = true;
+        public boolean prioritizeQuests = false;
 
         @Option("pretender.smart_orchestrator.quests.profile")
         @Dropdown(options = ProfileNames.class)
