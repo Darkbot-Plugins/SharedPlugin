@@ -1,17 +1,17 @@
 package dev.shared.fix3dll.behaviour.auto_dispatch;
 
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import dev.shared.fix3dll.utils.ScheduleTime;
+
 import eu.darkbot.api.API;
 import eu.darkbot.api.managers.BotAPI;
 import eu.darkbot.api.managers.DispatchAPI.Retriever;
+import eu.darkbot.util.TimeUtils;
 
 /**
  * Timing state of the feature: when the running retrievers finish and when the next check is due.
@@ -29,18 +29,10 @@ import eu.darkbot.api.managers.DispatchAPI.Retriever;
  * instances with different accounts never see each other's schedule.
  */
 public final class DispatchSchedule implements API.Singleton {
-    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
-
-    private static final long MINUTE_MS = 60_000L;
-    /**
-     * Pause between a retriever's expected end and the check that collects it. Covers the few
-     * seconds by which the recorded finishing time may run ahead of the game.
-     */
-    private static final long WAKE_DELAY_MS = 60_000L;
     /** Added to a retry pause so the check runs just after the pause has ended, not on its edge. */
     private static final long RETRY_SLACK_MS = 1_000L;
     /** Longest wait ever scheduled, so that a misread remaining time cannot stall the feature. */
-    private static final long MAX_WAIT_MS = 24 * 60 * MINUTE_MS;
+    private static final long MAX_WAIT_MS = TimeUtils.DAY;
 
     private final BotAPI bot;
     /** Retrievers in progress as of the last {@link #recordRunning(List)}; replaced as a whole. */
@@ -64,7 +56,7 @@ public final class DispatchSchedule implements API.Singleton {
         long now = System.currentTimeMillis();
         List<Running> entries = new ArrayList<>(inProgress.size());
         for (Retriever retriever : inProgress) {
-            entries.add(new Running(retriever.getName(), now + (long) (retriever.getDuration() * 1000)));
+            entries.add(new Running(retriever.getName(), now + (long) (retriever.getDuration() * TimeUtils.SECOND)));
         }
         this.running = Collections.unmodifiableList(entries);
     }
@@ -131,7 +123,8 @@ public final class DispatchSchedule implements API.Singleton {
     /**
      * Computes the wait until the first running retriever should be collected.
      *
-     * @return the time until the earliest recorded end plus {@link #WAKE_DELAY_MS}; or
+     * @return the time until a random second in the minute after the earliest recorded end,
+     *         see {@link ScheduleTime#randomInMinuteAfter(long)}; or
      *         {@code fallbackMs} if nothing is recorded or a recorded retriever is already
      *         finished, which means it was left uncollected and waiting for it is pointless
      */
@@ -141,7 +134,7 @@ public final class DispatchSchedule implements API.Singleton {
         for (Running entry : this.running) {
             earliest = Math.min(earliest, entry.endAt);
         }
-        return earliest <= now || earliest == Long.MAX_VALUE ? fallbackMs : earliest - now + WAKE_DELAY_MS;
+        return earliest <= now || earliest == Long.MAX_VALUE ? fallbackMs : ScheduleTime.randomInMinuteAfter(earliest) - now;
     }
 
     /**
@@ -157,7 +150,7 @@ public final class DispatchSchedule implements API.Singleton {
         long now = System.currentTimeMillis();
         Map<String, Integer> groups = new LinkedHashMap<>();
         for (Running entry : this.running) {
-            String when = entry.endAt <= now ? "ready" : "~" + clock(entry.endAt);
+            String when = entry.endAt <= now ? "ready" : "~" + ScheduleTime.roundedUp(entry.endAt);
             groups.merge(entry.name + " " + when, 1, Integer::sum);
         }
         List<String> lines = new ArrayList<>(groups.size());
@@ -177,16 +170,7 @@ public final class DispatchSchedule implements API.Singleton {
         if (!this.bot.isRunning()) {
             return "when the bot is started";
         }
-        return this.nextCheckAt <= System.currentTimeMillis() ? "now" : "~" + clock(this.nextCheckAt);
-    }
-
-    /**
-     * Formats a point in time as {@code HH:mm}, rounded up to the next full minute so that the
-     * displayed time is never earlier than the actual one.
-     */
-    private static String clock(final long epochMs) {
-        long roundedUp = (epochMs + MINUTE_MS - 1) / MINUTE_MS * MINUTE_MS;
-        return CLOCK.format(Instant.ofEpochMilli(roundedUp));
+        return this.nextCheckAt <= System.currentTimeMillis() ? "now" : "~" + ScheduleTime.roundedUp(this.nextCheckAt);
     }
 
     /** Immutable name and expected finishing time (epoch milliseconds) of one retriever in progress. */
