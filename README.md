@@ -23,6 +23,7 @@ We will seek to implement CI/CD in the repository so that developers have a good
 - Autobuy: Automatically buys boosters and special items from the shop at a configured interval. By @do-gamer
 - Log Overlay: Displays the latest in-game log messages on the canvas (top-center, auto-fade after 5s). Built-in keyword whitelist limits the displayed lines to gains and errors so the canvas does not get cluttered. By @Halizeur
 - Auto Dispatch: Collects finished retrievers from the Dispatch window and keeps the chosen retrievers running. By @Fix3dll
+- Orbital Sweeper Upgrader: Upgrades the Trinity Trials Orbital Sweeper module with Quantum Prisms and optionally skips running upgrades with Xyralith. By @Fix3dll
 
 ## Contributing
 
