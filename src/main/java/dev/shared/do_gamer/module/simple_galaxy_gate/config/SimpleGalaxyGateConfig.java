@@ -696,6 +696,9 @@ public final class SimpleGalaxyGateConfig {
         @Option("do_gamer.simple_galaxy_gate.other.use_run_config")
         public boolean useRunConfig = true;
 
+        @Option("do_gamer.simple_galaxy_gate.other.outside_gate")
+        public OutsideGateSettings outsideGate = new OutsideGateSettings();
+
         @Option("do_gamer.simple_galaxy_gate.other.stick_to_any_target")
         public boolean stickToAnyTarget = false;
 
@@ -720,6 +723,17 @@ public final class SimpleGalaxyGateConfig {
         @Option("do_gamer.simple_galaxy_gate.other.debug_info")
         @Dropdown(options = DebugInfoDropdown.class)
         public DebugInfoType debugInfo = DebugInfoType.NONE;
+
+        /**
+         * Settings for the ship config used outside the gate
+         */
+        public static class OutsideGateSettings {
+            @Option("general.enabled")
+            public boolean enabled = false;
+
+            @Option("do_gamer.simple_galaxy_gate.other.outside_gate.ship_mode")
+            public ShipMode shipMode = ShipMode.of(HeroAPI.Configuration.FIRST, null);
+        }
 
         /**
          * Types of pet collect behavior
