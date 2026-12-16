@@ -354,6 +354,16 @@ public final class SimpleGalaxyGate implements Module, Task,
             return;
         }
 
+        this.handleOutsideGate(gateHandler);
+        // Applies to everything outside the gate, including traveling and moving to refinery.
+        // Must be called last to override the Run config they set.
+        this.applyOutsideGateMode();
+    }
+
+    /**
+     * Handles the logic when outside a Galaxy Gate map.
+     */
+    private void handleOutsideGate(GateHandler gateHandler) {
         // Reset stuck timer when not in gate map
         this.deactivateStuckInGateTimer();
 
@@ -392,6 +402,15 @@ public final class SimpleGalaxyGate implements Module, Task,
         }
 
         StateStore.request(StateStore.State.WAITING);
+    }
+
+    /**
+     * Applies the configured ship mode for outside the gate, if enabled.
+     */
+    private void applyOutsideGateMode() {
+        if (this.config.other.outsideGate.enabled) {
+            this.hero.setMode(this.config.other.outsideGate.shipMode);
+        }
     }
 
     /**
