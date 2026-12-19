@@ -313,6 +313,12 @@ public final class GateBuilder {
             return false; // Still switching to some other hangar
         }
 
+        if (this.isSwitchDoneButListOld(hangarId)) {
+            this.switchingShip = true;
+            this.shipSwitchWait = "the hangar list still shows " + shipName(currentHangar) + " as active";
+            this.module.setUpdateHangarData(true);
+            return false; // The game shows the new ship already; asking again would switch twice
+        }
         if (!this.module.backpageHelper.canChangeHangar()) {
             this.shipSwitchWait = "waiting to send the switch request";
             return false; // At most one request every 12 seconds
@@ -331,6 +337,16 @@ public final class GateBuilder {
         this.shipSwitchRequestFailed = false;
         this.shipSwitchRequest = this.module.backpageHelper.queueHangarChange(Integer.parseInt(hangarId));
         this.shipSwitchWait = "the switch request was not answered yet";
+    }
+
+    /**
+     * Checks if the server accepted a switch to this hangar in the last minute and the game shows
+     * its ship already: then only the hangar list is old. The switch reconnects the game, and the
+     * module resets the builder meanwhile, so this is kept by the backpage helper.
+     */
+    private boolean isSwitchDoneButListOld(String hangarId) {
+        return this.module.backpageHelper.wasHangarChangeAccepted(Integer.parseInt(hangarId), 60_000L)
+                && this.isActiveShip(hangarId);
     }
 
     /**

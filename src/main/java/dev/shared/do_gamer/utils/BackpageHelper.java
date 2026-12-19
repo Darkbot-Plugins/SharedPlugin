@@ -30,6 +30,8 @@ public final class BackpageHelper {
     // Written on the background thread, read on the bot's tick
     private volatile long nextHangarChange = 0;
     private volatile String lastHangarChangeError = "";
+    private volatile int lastAcceptedHangarId = 0;
+    private volatile long lastAcceptedHangarTime = 0;
     private final AtomicReference<HangarChangeRequest> queuedHangarChange = new AtomicReference<>();
 
     /**
@@ -111,6 +113,14 @@ public final class BackpageHelper {
     }
 
     /**
+     * Checks if the server accepted a change to the given hangar within the last maxAgeMs.
+     */
+    public boolean wasHangarChangeAccepted(int hangarId, long maxAgeMs) {
+        return this.lastAcceptedHangarId == hangarId
+                && System.currentTimeMillis() - this.lastAcceptedHangarTime <= maxAgeMs;
+    }
+
+    /**
      * Returns why the last hangar change request failed, or "" if it didn't.
      */
     public String getLastHangarChangeError() {
@@ -166,6 +176,8 @@ public final class BackpageHelper {
 
         if (response != null && response.contains("\"isError\":0")) {
             this.lastHangarChangeError = "";
+            this.lastAcceptedHangarTime = System.currentTimeMillis();
+            this.lastAcceptedHangarId = hangarId;
             return true;
         }
         String message = this.serverMessage(response);
