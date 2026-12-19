@@ -40,6 +40,7 @@ public final class GateBuilder {
     // Why the ship switch is not done yet, for the log line when it fails
     private boolean shipSwitchRequestFailed = false;
     private String shipSwitchWait = "";
+    private String shipSwitchError = "";
     private boolean shipOffsetPositive = true;
     private BuildState state = BuildState.NONE;
 
@@ -245,11 +246,8 @@ public final class GateBuilder {
      * Returns why the ship switch is not done yet, as " (reason)", or "" if not known.
      */
     private String shipSwitchReason() {
-        String reason = this.shipSwitchWait;
-        if (this.shipSwitchRequestFailed) {
-            String error = this.module.backpageHelper.getLastHangarChangeError();
-            reason = error.isEmpty() ? "the switch request failed" : error;
-        }
+        // After a refused request, the refusal is the reason even while the next request is out
+        String reason = this.shipSwitchError.isEmpty() ? this.shipSwitchWait : this.shipSwitchError;
         return reason.isEmpty() ? "" : " (" + reason + ")";
     }
 
@@ -257,6 +255,7 @@ public final class GateBuilder {
         this.shipSwitchRequest = null;
         this.shipSwitchRequestFailed = false;
         this.shipSwitchWait = "";
+        this.shipSwitchError = "";
     }
 
     /**
@@ -361,6 +360,12 @@ public final class GateBuilder {
             return true;
         }
         this.shipSwitchRequestFailed = state == HangarChangeState.FAILED;
+        if (this.shipSwitchRequestFailed) {
+            String error = this.module.backpageHelper.getLastHangarChangeError();
+            this.shipSwitchError = error.isEmpty() ? "the switch request failed" : error;
+        } else {
+            this.shipSwitchError = "";
+        }
         this.shipSwitchRequest = null;
         return false;
     }
