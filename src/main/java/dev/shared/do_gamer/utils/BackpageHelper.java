@@ -81,10 +81,32 @@ public final class BackpageHelper {
      */
     public boolean changeHangar(int hangarId) {
         int activeHangarId = this.getActiveHangarId();
-        if (this.nextHangarChange > System.currentTimeMillis() || activeHangarId == 0 || !this.isValid()) {
+        String notSent = this.changeHangarBlocker(activeHangarId);
+        if (notSent != null) {
+            System.out.println("Ship switch not requested: " + notSent);
             return false;
         }
 
+        String response;
+        try {
+            response = this.postActivateShip(activeHangarId, hangarId);
+        } catch (IOException | RuntimeException e) {
+            System.out.println("Ship switch request failed: " + e.getMessage());
+            this.nextHangarChange = System.currentTimeMillis() + 5_000;
+            return false;
+        }
+
+        if (response != null && response.contains("\"isError\":0")) {
+            return true;
+        }
+        System.out.println("The game server refused the ship switch. Its answer: " + shortText(response, 300));
+        return false;
+    }
+
+    /**
+     * Sends the activateShip request and returns the decoded response.
+     */
+    private String postActivateShip(int activeHangarId, int hangarId) throws IOException {
         JsonObject hangarObj = new JsonObject();
         hangarObj.addProperty("hi", activeHangarId);
         hangarObj.addProperty("hangarId", hangarId);
@@ -93,18 +115,39 @@ public final class BackpageHelper {
 
         String params = Base64.getEncoder()
                 .encodeToString(paramObj.toString().getBytes(StandardCharsets.UTF_8));
-        try {
-            return this.postHttp(INVENTORY_PATH)
-                    .addSupplier(() -> this.nextHangarChange = System.currentTimeMillis() + 12_000)
-                    .setRawParam(ACTION, "activateShip")
-                    .setParam("params", params)
-                    .consumeInputStream(in -> IOUtils.read(Base64.getDecoder().wrap(in)))
-                    .contains("\"isError\":0");
-        } catch (IOException | RuntimeException e) {
-            System.out.println("BackpageHelper: Could not change hangar: " + e.getMessage());
-            this.nextHangarChange = System.currentTimeMillis() + 5_000;
-            return false;
+        return this.postHttp(INVENTORY_PATH)
+                .addSupplier(() -> this.nextHangarChange = System.currentTimeMillis() + 12_000)
+                .setRawParam(ACTION, "activateShip")
+                .setParam("params", params)
+                .consumeInputStream(in -> IOUtils.read(Base64.getDecoder().wrap(in)));
+    }
+
+    /**
+     * Returns why a hangar change can't be requested now, or null if it can.
+     */
+    private String changeHangarBlocker(int activeHangarId) {
+        if (this.nextHangarChange > System.currentTimeMillis()) {
+            return "the previous request was less than 12 seconds ago";
         }
+        if (activeHangarId == 0) {
+            return "the hangar list is not loaded yet";
+        }
+        if (!this.isValid()) {
+            return "the bot is not logged in to the game website yet (SID status: "
+                    + this.getInstance().getSidStatus() + ")";
+        }
+        return null;
+    }
+
+    /**
+     * Returns the text on one line, cut to at most maxLength characters.
+     */
+    private static String shortText(String text, int maxLength) {
+        if (text == null) {
+            return "none";
+        }
+        String line = text.replaceAll("\\s+", " ").trim();
+        return line.length() <= maxLength ? line : line.substring(0, maxLength) + "...";
     }
 
     /**
