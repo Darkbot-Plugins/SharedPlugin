@@ -277,9 +277,6 @@ public final class SimpleGalaxyGate implements Module, Task,
 
     @Override
     public void onBackgroundTick() {
-        // A ship switch asked by the gate builder is sent here, so the bot's tick doesn't wait for the website
-        this.backpageHelper.sendQueuedHangarChange();
-
         if (!this.backpageHelper.isValid()) {
             return; // BackpageManager not valid, skip background tasks
         }

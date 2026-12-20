@@ -5,8 +5,6 @@ import java.util.List;
 import dev.shared.do_gamer.module.simple_galaxy_gate.SimpleGalaxyGate;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.Maps;
 import dev.shared.do_gamer.module.simple_galaxy_gate.config.SimpleGalaxyGateConfig;
-import dev.shared.do_gamer.utils.BackpageHelper.HangarChangeRequest;
-import dev.shared.do_gamer.utils.BackpageHelper.HangarChangeState;
 import dev.shared.utils.CaptchaBoxDetector;
 import eu.darkbot.api.PluginAPI;
 import eu.darkbot.api.game.galaxy.GalaxyGate;
@@ -35,8 +33,6 @@ public final class GateBuilder {
     private int galaxyInfoFailCount = 0;
     private int shipSwitchAttempts = 0;
     private boolean switchingShip = false;
-    // The switch request sent on the background thread, null when there is none to wait for
-    private HangarChangeRequest shipSwitchRequest = null;
     // Why the ship switch is not done yet, for the log line when it fails
     private boolean shipSwitchRequestFailed = false;
     private String shipSwitchWait = "";
@@ -252,7 +248,6 @@ public final class GateBuilder {
     }
 
     private void resetShipSwitchState() {
-        this.shipSwitchRequest = null;
         this.shipSwitchRequestFailed = false;
         this.shipSwitchWait = "";
         this.shipSwitchError = "";
@@ -290,9 +285,6 @@ public final class GateBuilder {
             return false; // Active hangar unknown, wait for hangar data
         }
         String currentHangar = String.valueOf(activeHangarId);
-        if (this.waitForShipSwitchAnswer()) {
-            return false; // The switch request is not answered yet
-        }
         // After a failed request, ask again instead of waiting for a switch that won't come
         boolean waitingForSwitch = this.switchingShip && !this.shipSwitchRequestFailed;
 
@@ -327,15 +319,20 @@ public final class GateBuilder {
     }
 
     /**
-     * Asks the server to activate the hangar (sent on the background thread), and logs the switch.
+     * Asks the server to activate the hangar, and logs the switch.
      */
     private void requestShipSwitch(String currentHangar, String hangarId) {
         String action = this.shipSwitchRequestFailed ? "Asking again to switch ship" : "Switching ship";
         System.out.println(action + " from " + shipName(currentHangar) + " to " + shipName(hangarId));
         this.switchingShip = true;
-        this.shipSwitchRequestFailed = false;
-        this.shipSwitchRequest = this.module.backpageHelper.queueHangarChange(Integer.parseInt(hangarId));
-        this.shipSwitchWait = "the switch request was not answered yet";
+        this.shipSwitchRequestFailed = !this.module.backpageHelper.changeHangar(Integer.parseInt(hangarId));
+        if (this.shipSwitchRequestFailed) {
+            String error = this.module.backpageHelper.getLastHangarChangeError();
+            this.shipSwitchError = error.isEmpty() ? "the switch request failed" : error;
+        } else {
+            this.shipSwitchError = "";
+        }
+        this.shipSwitchWait = "the switch request was just sent";
     }
 
     /**
@@ -346,28 +343,6 @@ public final class GateBuilder {
     private boolean isSwitchDoneButListOld(String hangarId) {
         return this.module.backpageHelper.wasHangarChangeAccepted(Integer.parseInt(hangarId), 60_000L)
                 && this.isActiveShip(hangarId);
-    }
-
-    /**
-     * Returns true while the switch request is not answered yet; once it is, notes whether it failed.
-     */
-    private boolean waitForShipSwitchAnswer() {
-        if (this.shipSwitchRequest == null) {
-            return false;
-        }
-        HangarChangeState state = this.shipSwitchRequest.getState();
-        if (state == HangarChangeState.QUEUED) {
-            return true;
-        }
-        this.shipSwitchRequestFailed = state == HangarChangeState.FAILED;
-        if (this.shipSwitchRequestFailed) {
-            String error = this.module.backpageHelper.getLastHangarChangeError();
-            this.shipSwitchError = error.isEmpty() ? "the switch request failed" : error;
-        } else {
-            this.shipSwitchError = "";
-        }
-        this.shipSwitchRequest = null;
-        return false;
     }
 
     /**

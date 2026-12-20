@@ -3,7 +3,6 @@ package dev.shared.do_gamer.utils;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.concurrent.atomic.AtomicReference;
 
 import com.github.manolo8.darkbot.backpage.BackpageManager;
 import com.github.manolo8.darkbot.backpage.HangarManager;
@@ -27,35 +26,10 @@ public final class BackpageHelper {
     private static final String INVENTORY_PATH = "flashAPI/inventory.php";
     private static final String ACTION = "action";
     private long lastHangarDataUpdate = 0;
-    // Written on the background thread, read on the bot's tick
-    private volatile long nextHangarChange = 0;
-    private volatile String lastHangarChangeError = "";
-    private volatile int lastAcceptedHangarId = 0;
-    private volatile long lastAcceptedHangarTime = 0;
-    private final AtomicReference<HangarChangeRequest> queuedHangarChange = new AtomicReference<>();
-
-    /**
-     * State of a hangar change queued with queueHangarChange.
-     */
-    public enum HangarChangeState {
-        QUEUED, ACCEPTED, FAILED
-    }
-
-    /**
-     * A hangar change sent on the background thread, so the bot's tick doesn't wait for the website.
-     */
-    public static final class HangarChangeRequest {
-        private final int hangarId;
-        private volatile HangarChangeState state = HangarChangeState.QUEUED;
-
-        private HangarChangeRequest(int hangarId) {
-            this.hangarId = hangarId;
-        }
-
-        public HangarChangeState getState() {
-            return this.state;
-        }
-    }
+    private long nextHangarChange = 0;
+    private String lastHangarChangeError = "";
+    private int lastAcceptedHangarId = 0;
+    private long lastAcceptedHangarTime = 0;
 
     public BackpageHelper(PluginAPI api) {
         this.instance = api.requireInstance(BackpageManager.class);
@@ -128,31 +102,8 @@ public final class BackpageHelper {
     }
 
     /**
-     * Queues a request to activate the given hangar. sendQueuedHangarChange sends it on the
-     * background thread; the returned request tells when it is answered. A newer request
-     * replaces one that is not sent yet.
-     */
-    public HangarChangeRequest queueHangarChange(int hangarId) {
-        HangarChangeRequest request = new HangarChangeRequest(hangarId);
-        this.queuedHangarChange.set(request);
-        return request;
-    }
-
-    /**
-     * Sends the queued hangar change, if any. Call it on the background thread
-     * (onBackgroundTick): it waits for the website's answer.
-     */
-    public void sendQueuedHangarChange() {
-        HangarChangeRequest request = this.queuedHangarChange.getAndSet(null);
-        if (request != null) {
-            request.state = this.changeHangar(request.hangarId) ? HangarChangeState.ACCEPTED
-                    : HangarChangeState.FAILED;
-        }
-    }
-
-    /**
-     * Requests to activate the given hangar and waits for the website's answer. The ship
-     * must be in a base or disconnected.
+     * Requests to activate the given hangar. The ship must be in a base or
+     * disconnected.
      */
     public boolean changeHangar(int hangarId) {
         int activeHangarId = this.getActiveHangarId();
