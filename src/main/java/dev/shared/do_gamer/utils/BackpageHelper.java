@@ -133,7 +133,7 @@ public final class BackpageHelper {
         }
         String message = this.serverMessage(response);
         return this.hangarChangeFailed("The game server refused the ship switch: " + message,
-                "the game server said: " + message.replaceAll("[.\\s]+$", ""));
+                "the game server said: " + trimEndDots(message));
     }
 
     /**
@@ -232,6 +232,17 @@ public final class BackpageHelper {
     private static String shortText(String text, int maxLength) {
         String line = text.replaceAll("\\s+", " ").trim();
         return line.length() <= maxLength ? line : line.substring(0, maxLength) + "...";
+    }
+
+    /**
+     * Returns the text without the dots and spaces at its end.
+     */
+    private static String trimEndDots(String text) {
+        int end = text.length();
+        while (end > 0 && (text.charAt(end - 1) == '.' || Character.isWhitespace(text.charAt(end - 1)))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     /**
