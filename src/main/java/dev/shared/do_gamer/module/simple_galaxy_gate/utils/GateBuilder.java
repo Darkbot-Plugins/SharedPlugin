@@ -33,6 +33,10 @@ public final class GateBuilder {
     private int galaxyInfoFailCount = 0;
     private int shipSwitchAttempts = 0;
     private boolean switchingShip = false;
+    // Why the ship switch is not done yet, for the log line when it fails
+    private boolean shipSwitchRequestFailed = false;
+    private String shipSwitchWait = "";
+    private String shipSwitchError = "";
     private boolean shipOffsetPositive = true;
     private BuildState state = BuildState.NONE;
 
@@ -53,6 +57,7 @@ public final class GateBuilder {
         this.state = BuildState.NONE;
         this.switchingShip = false;
         this.shipSwitchAttempts = 0;
+        this.resetShipSwitchState();
         this.galaxyInfoFailCount = 0;
         this.spinTimer.disarm();
         this.placeTimer.disarm();
@@ -208,26 +213,55 @@ public final class GateBuilder {
             this.state = successState;
             this.spinTimer.activate(5_000L); // Wait after switching
             this.shipSwitchAttempts = 0; // Reset fail count on successful switch
+            this.resetShipSwitchState();
             this.globalTimer.disarm(); // Reset global timer on successful switch
             return;
         }
         this.spinTimer.activate(3_000L); // Wait before retrying
-        this.handleShipSwitchFailure();
+        this.handleShipSwitchFailure(hangarId);
     }
 
     /**
      * Handles ship switch failure by incrementing attempt count
      * and refreshing the game if too many failures occur.
      */
-    private void handleShipSwitchFailure() {
+    private void handleShipSwitchFailure(String hangarId) {
         this.shipSwitchAttempts++;
         if (this.shipSwitchAttempts > 10) {
-            System.out.println("Failed to switch ship for 10 consecutive attempts, refreshing the game...");
+            System.out.println("Failed to switch ship to " + shipName(hangarId) + " after 10 tries"
+                    + this.shipSwitchReason() + ", refreshing the game...");
             this.module.bot.handleRefresh();
             this.shipSwitchAttempts = 0; // Reset fail count after refresh
             this.switchingShip = false; // Reset switching flag after refresh
+            this.resetShipSwitchState();
             this.state = BuildState.PREPARE; // Retry switching to build ship after refresh
         }
+    }
+
+    /**
+     * Returns why the ship switch is not done yet, as " (reason)", or "" if not known.
+     */
+    private String shipSwitchReason() {
+        // After a refused request, the refusal is the reason even while the next request is out
+        String reason = this.shipSwitchError.isEmpty() ? this.shipSwitchWait : this.shipSwitchError;
+        return reason.isEmpty() ? "" : " (" + reason + ")";
+    }
+
+    private void resetShipSwitchState() {
+        this.shipSwitchRequestFailed = false;
+        this.shipSwitchWait = "";
+        this.shipSwitchError = "";
+    }
+
+    /**
+     * Returns the ship's name as the ship list shows it.
+     */
+    private static String shipName(String hangarId) {
+        if (hangarId == null) {
+            return "the selected ship";
+        }
+        String name = SimpleGalaxyGateConfig.BuilderSettings.ShipDropdown.getDisplayName(hangarId);
+        return name.isEmpty() ? "the ship in hangar " + hangarId : name;
     }
 
     /**
@@ -239,32 +273,76 @@ public final class GateBuilder {
         }
 
         if (SimpleGalaxyGateConfig.BuilderSettings.ShipDropdown.getShips().isEmpty() || hangarId == null) {
+            this.shipSwitchWait = hangarId == null ? "no ship is selected for it in the settings"
+                    : "the ship list is not loaded yet";
             return false; // No ship available to switch, wait for next update
         }
 
         int activeHangarId = this.module.backpageHelper.getActiveHangarId();
         if (activeHangarId == 0) {
+            this.shipSwitchWait = "the hangar list is not loaded yet";
             this.module.setUpdateHangarData(true);
             return false; // Active hangar unknown, wait for hangar data
         }
         String currentHangar = String.valueOf(activeHangarId);
 
-        if (hangarId.equals(currentHangar)) {
-            if (this.isActiveShip(hangarId)) {
-                this.switchingShip = false;
-                return true; // Already in the correct hangar and ship active
-            }
-            if (this.switchingShip) {
-                return false; // Hangar matches but ship not active yet; still switching
-            }
-        } else if (this.switchingShip) {
-            this.module.setUpdateHangarData(true);
-            return false; // Still switching to some other hangar
+        if (hangarId.equals(currentHangar) && this.isActiveShip(hangarId)) {
+            this.switchingShip = false;
+            return true; // Already in the correct hangar and ship active
         }
-
-        this.switchingShip = true;
-        this.module.backpageHelper.changeHangar(Integer.parseInt(hangarId));
+        if (this.isSwitchUnderway(hangarId)) {
+            this.switchingShip = true;
+            this.waitForSwitch(hangarId, currentHangar);
+            return false; // Still switching; asking again would switch twice
+        }
+        if (!this.module.backpageHelper.canChangeHangar()) {
+            this.shipSwitchWait = "waiting to send the switch request";
+            return false; // At most one request every 12 seconds
+        }
+        this.requestShipSwitch(currentHangar, hangarId);
         return false;
+    }
+
+    /**
+     * Asks the server to activate the hangar, and logs the switch.
+     */
+    private void requestShipSwitch(String currentHangar, String hangarId) {
+        String action = this.shipSwitchRequestFailed ? "Asking again to switch ship" : "Switching ship";
+        System.out.println(action + " from " + shipName(currentHangar) + " to " + shipName(hangarId));
+        this.switchingShip = true;
+        this.shipSwitchRequestFailed = !this.module.backpageHelper.changeHangar(Integer.parseInt(hangarId));
+        if (this.shipSwitchRequestFailed) {
+            String error = this.module.backpageHelper.getLastHangarChangeError();
+            this.shipSwitchError = error.isEmpty() ? "the switch request failed" : error;
+        } else {
+            this.shipSwitchError = "";
+        }
+        this.shipSwitchWait = "the switch request was just sent";
+    }
+
+    /**
+     * Checks if a switch to this hangar is on its way: the last request was not refused (after a
+     * refusal, ask again instead of waiting for a switch that won't come), or the server took a
+     * request for it in the last minute, or may have. The switch reconnects the game, and the
+     * module resets the builder meanwhile, so the backpage helper keeps the latter.
+     */
+    private boolean isSwitchUnderway(String hangarId) {
+        boolean requested = this.switchingShip && !this.shipSwitchRequestFailed;
+        return requested || this.module.backpageHelper
+                .mayHaveAcceptedHangarChange(Integer.parseInt(hangarId), 60_000L);
+    }
+
+    /**
+     * Keeps why the switch on its way is not done yet, and reloads the hangar list if it is old.
+     */
+    private void waitForSwitch(String hangarId, String currentHangar) {
+        if (hangarId.equals(currentHangar)) {
+            this.shipSwitchWait = "the hangar list shows " + shipName(hangarId)
+                    + " as active, but the game still shows the old ship";
+            return;
+        }
+        this.shipSwitchWait = "the hangar list still shows " + shipName(currentHangar) + " as active";
+        this.module.setUpdateHangarData(true);
     }
 
     /**

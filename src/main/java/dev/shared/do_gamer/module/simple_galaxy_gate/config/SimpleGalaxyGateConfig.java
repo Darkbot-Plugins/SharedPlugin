@@ -649,7 +649,14 @@ public final class SimpleGalaxyGateConfig {
 
             @Override
             public String getText(String option) {
-                String name = getShips().getOrDefault(option, null);
+                return getDisplayName(option);
+            }
+
+            /**
+             * Returns the name of the ship in the hangar as the list shows it, or "" if unknown.
+             */
+            public static String getDisplayName(String hangarId) {
+                String name = getShips().getOrDefault(hangarId, null);
                 if (name == null) {
                     return "";
                 }

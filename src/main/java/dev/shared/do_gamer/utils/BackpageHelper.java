@@ -10,6 +10,7 @@ import com.github.manolo8.darkbot.backpage.hangar.HangarResponse;
 import com.github.manolo8.darkbot.backpage.hangar.Ret;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import eu.darkbot.api.PluginAPI;
@@ -26,6 +27,11 @@ public final class BackpageHelper {
     private static final String ACTION = "action";
     private long lastHangarDataUpdate = 0;
     private long nextHangarChange = 0;
+    private String lastHangarChangeError = "";
+    // The last hangar change the server accepted, or may have (the request was sent, its answer lost)
+    private int lastAcceptedHangarId = 0;
+    private long lastAcceptedHangarTime = 0;
+    private boolean activateShipSent = false;
 
     public BackpageHelper(PluginAPI api) {
         this.instance = api.requireInstance(BackpageManager.class);
@@ -76,15 +82,114 @@ public final class BackpageHelper {
     }
 
     /**
+     * Checks if a hangar change can be requested now (at most one request every 12 seconds).
+     */
+    public boolean canChangeHangar() {
+        return this.nextHangarChange <= System.currentTimeMillis();
+    }
+
+    /**
+     * Checks if the server accepted a change to the given hangar within the last maxAgeMs, or may
+     * have: the request was sent, but its answer was lost.
+     */
+    public boolean mayHaveAcceptedHangarChange(int hangarId, long maxAgeMs) {
+        return this.lastAcceptedHangarId == hangarId
+                && System.currentTimeMillis() - this.lastAcceptedHangarTime <= maxAgeMs;
+    }
+
+    /**
+     * Returns why the last hangar change request failed, or "" if it didn't.
+     */
+    public String getLastHangarChangeError() {
+        return this.lastHangarChangeError;
+    }
+
+    /**
      * Requests to activate the given hangar. The ship must be in a base or
      * disconnected.
      */
     public boolean changeHangar(int hangarId) {
         int activeHangarId = this.getActiveHangarId();
-        if (this.nextHangarChange > System.currentTimeMillis() || activeHangarId == 0 || !this.isValid()) {
-            return false;
+        String notSent = this.changeHangarBlocker(activeHangarId);
+        if (notSent != null) {
+            if (this.canChangeHangar()) {
+                this.nextHangarChange = System.currentTimeMillis() + 5_000; // Don't ask again at once
+            }
+            return this.hangarChangeFailed("Ship switch not requested: " + notSent,
+                    "the request was not sent: " + notSent);
         }
 
+        String response;
+        try {
+            response = this.postActivateShip(activeHangarId, hangarId);
+        } catch (IOException | RuntimeException e) {
+            return this.activateShipFailed(hangarId, e);
+        }
+
+        if (response != null && response.contains("\"isError\":0")) {
+            this.lastHangarChangeError = "";
+            this.rememberAcceptedHangarChange(hangarId);
+            return true;
+        }
+        String message = this.serverMessage(response);
+        return this.hangarChangeFailed("The game server refused the ship switch: " + message,
+                "the game server said: " + trimEndDots(message));
+    }
+
+    /**
+     * Handles an activateShip request that threw. Once the request is sent, the server may have
+     * switched the ship even though its answer was lost: that is kept as accepted, so the ship is
+     * not switched twice.
+     */
+    private boolean activateShipFailed(int hangarId, Exception e) {
+        this.nextHangarChange = System.currentTimeMillis() + 5_000;
+        if (!this.activateShipSent) {
+            return this.hangarChangeFailed("Ship switch request failed: " + e.getMessage(),
+                    "the request failed: " + e.getMessage());
+        }
+        this.rememberAcceptedHangarChange(hangarId);
+        return this.hangarChangeFailed("Ship switch request sent, but its answer failed: " + e.getMessage(),
+                "the request was sent, but its answer failed: " + e.getMessage());
+    }
+
+    private void rememberAcceptedHangarChange(int hangarId) {
+        this.lastAcceptedHangarId = hangarId;
+        this.lastAcceptedHangarTime = System.currentTimeMillis();
+    }
+
+    /**
+     * Logs a failed hangar change and keeps its reason for getLastHangarChangeError.
+     */
+    private boolean hangarChangeFailed(String logLine, String reason) {
+        System.out.println(logLine);
+        this.lastHangarChangeError = reason;
+        return false;
+    }
+
+    /**
+     * Returns the error message of the server's answer, or the answer itself if it has none.
+     */
+    private String serverMessage(String response) {
+        if (response == null || response.isBlank()) {
+            return "no answer";
+        }
+        try {
+            JsonObject error = this.parseJson(response, "error");
+            JsonElement message = error != null ? error.get("message") : null;
+            if (message != null && message.isJsonPrimitive()) {
+                return message.getAsString();
+            }
+        } catch (JsonParseException | IllegalStateException e) {
+            // Not a JSON object: show the answer as it is
+        }
+        return shortText(response, 300);
+    }
+
+    /**
+     * Sends the activateShip request and returns the decoded response.
+     */
+    private String postActivateShip(int activeHangarId, int hangarId) throws IOException {
+        this.activateShipSent = false;
         JsonObject hangarObj = new JsonObject();
         hangarObj.addProperty("hi", activeHangarId);
         hangarObj.addProperty("hangarId", hangarId);
@@ -93,18 +198,51 @@ public final class BackpageHelper {
 
         String params = Base64.getEncoder()
                 .encodeToString(paramObj.toString().getBytes(StandardCharsets.UTF_8));
-        try {
-            return this.postHttp(INVENTORY_PATH)
-                    .addSupplier(() -> this.nextHangarChange = System.currentTimeMillis() + 12_000)
-                    .setRawParam(ACTION, "activateShip")
-                    .setParam("params", params)
-                    .consumeInputStream(in -> IOUtils.read(Base64.getDecoder().wrap(in)))
-                    .contains("\"isError\":0");
-        } catch (IOException | RuntimeException e) {
-            System.out.println("BackpageHelper: Could not change hangar: " + e.getMessage());
-            this.nextHangarChange = System.currentTimeMillis() + 5_000;
-            return false;
+        return this.postHttp(INVENTORY_PATH)
+                .addSupplier(() -> {
+                    // Runs once the connection is open and the request written: the server may get it
+                    this.activateShipSent = true;
+                    this.nextHangarChange = System.currentTimeMillis() + 12_000;
+                })
+                .setRawParam(ACTION, "activateShip")
+                .setParam("params", params)
+                .consumeInputStream(in -> IOUtils.read(Base64.getDecoder().wrap(in)));
+    }
+
+    /**
+     * Returns why a hangar change can't be requested now, or null if it can.
+     */
+    private String changeHangarBlocker(int activeHangarId) {
+        if (this.nextHangarChange > System.currentTimeMillis()) {
+            return "the previous request was only a few seconds ago";
         }
+        if (activeHangarId == 0) {
+            return "the hangar list is not loaded yet";
+        }
+        if (!this.isValid()) {
+            return "the bot is not logged in to the game website yet, SID status "
+                    + this.getInstance().getSidStatus();
+        }
+        return null;
+    }
+
+    /**
+     * Returns the text on one line, cut to at most maxLength characters.
+     */
+    private static String shortText(String text, int maxLength) {
+        String line = text.replaceAll("\\s+", " ").trim();
+        return line.length() <= maxLength ? line : line.substring(0, maxLength) + "...";
+    }
+
+    /**
+     * Returns the text without the dots and spaces at its end.
+     */
+    private static String trimEndDots(String text) {
+        int end = text.length();
+        while (end > 0 && (text.charAt(end - 1) == '.' || Character.isWhitespace(text.charAt(end - 1)))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     /**
