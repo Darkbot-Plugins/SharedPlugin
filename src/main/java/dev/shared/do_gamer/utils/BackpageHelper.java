@@ -28,8 +28,10 @@ public final class BackpageHelper {
     private long lastHangarDataUpdate = 0;
     private long nextHangarChange = 0;
     private String lastHangarChangeError = "";
+    // The last hangar change the server accepted, or may have (the request was sent, its answer lost)
     private int lastAcceptedHangarId = 0;
     private long lastAcceptedHangarTime = 0;
+    private boolean activateShipSent = false;
 
     public BackpageHelper(PluginAPI api) {
         this.instance = api.requireInstance(BackpageManager.class);
@@ -87,9 +89,10 @@ public final class BackpageHelper {
     }
 
     /**
-     * Checks if the server accepted a change to the given hangar within the last maxAgeMs.
+     * Checks if the server accepted a change to the given hangar within the last maxAgeMs, or may
+     * have: the request was sent, but its answer was lost.
      */
-    public boolean wasHangarChangeAccepted(int hangarId, long maxAgeMs) {
+    public boolean mayHaveAcceptedHangarChange(int hangarId, long maxAgeMs) {
         return this.lastAcceptedHangarId == hangarId
                 && System.currentTimeMillis() - this.lastAcceptedHangarTime <= maxAgeMs;
     }
@@ -120,20 +123,38 @@ public final class BackpageHelper {
         try {
             response = this.postActivateShip(activeHangarId, hangarId);
         } catch (IOException | RuntimeException e) {
-            this.nextHangarChange = System.currentTimeMillis() + 5_000;
-            return this.hangarChangeFailed("Ship switch request failed: " + e.getMessage(),
-                    "the request failed: " + e.getMessage());
+            return this.activateShipFailed(hangarId, e);
         }
 
         if (response != null && response.contains("\"isError\":0")) {
             this.lastHangarChangeError = "";
-            this.lastAcceptedHangarTime = System.currentTimeMillis();
-            this.lastAcceptedHangarId = hangarId;
+            this.rememberAcceptedHangarChange(hangarId);
             return true;
         }
         String message = this.serverMessage(response);
         return this.hangarChangeFailed("The game server refused the ship switch: " + message,
                 "the game server said: " + message.replaceAll("[.\\s]+$", ""));
+    }
+
+    /**
+     * Handles an activateShip request that threw. Once the request is sent, the server may have
+     * switched the ship even though its answer was lost: that is kept as accepted, so the ship is
+     * not switched twice.
+     */
+    private boolean activateShipFailed(int hangarId, Exception e) {
+        this.nextHangarChange = System.currentTimeMillis() + 5_000;
+        if (!this.activateShipSent) {
+            return this.hangarChangeFailed("Ship switch request failed: " + e.getMessage(),
+                    "the request failed: " + e.getMessage());
+        }
+        this.rememberAcceptedHangarChange(hangarId);
+        return this.hangarChangeFailed("Ship switch request sent, but its answer failed: " + e.getMessage(),
+                "the request was sent, but its answer failed: " + e.getMessage());
+    }
+
+    private void rememberAcceptedHangarChange(int hangarId) {
+        this.lastAcceptedHangarId = hangarId;
+        this.lastAcceptedHangarTime = System.currentTimeMillis();
     }
 
     /**
@@ -168,6 +189,7 @@ public final class BackpageHelper {
      * Sends the activateShip request and returns the decoded response.
      */
     private String postActivateShip(int activeHangarId, int hangarId) throws IOException {
+        this.activateShipSent = false;
         JsonObject hangarObj = new JsonObject();
         hangarObj.addProperty("hi", activeHangarId);
         hangarObj.addProperty("hangarId", hangarId);
@@ -177,7 +199,11 @@ public final class BackpageHelper {
         String params = Base64.getEncoder()
                 .encodeToString(paramObj.toString().getBytes(StandardCharsets.UTF_8));
         return this.postHttp(INVENTORY_PATH)
-                .addSupplier(() -> this.nextHangarChange = System.currentTimeMillis() + 12_000)
+                .addSupplier(() -> {
+                    // Runs once the connection is open and the request written: the server may get it
+                    this.activateShipSent = true;
+                    this.nextHangarChange = System.currentTimeMillis() + 12_000;
+                })
                 .setRawParam(ACTION, "activateShip")
                 .setParam("params", params)
                 .consumeInputStream(in -> IOUtils.read(Base64.getDecoder().wrap(in)));

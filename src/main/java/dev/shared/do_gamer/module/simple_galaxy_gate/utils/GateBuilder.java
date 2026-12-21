@@ -285,30 +285,15 @@ public final class GateBuilder {
             return false; // Active hangar unknown, wait for hangar data
         }
         String currentHangar = String.valueOf(activeHangarId);
-        // After a failed request, ask again instead of waiting for a switch that won't come
-        boolean waitingForSwitch = this.switchingShip && !this.shipSwitchRequestFailed;
 
-        if (hangarId.equals(currentHangar)) {
-            if (this.isActiveShip(hangarId)) {
-                this.switchingShip = false;
-                return true; // Already in the correct hangar and ship active
-            }
-            if (waitingForSwitch) {
-                this.shipSwitchWait = "the hangar list shows " + shipName(hangarId)
-                        + " as active, but the game still shows the old ship";
-                return false; // Hangar matches but ship not active yet; still switching
-            }
-        } else if (waitingForSwitch) {
-            this.shipSwitchWait = "the hangar list still shows " + shipName(currentHangar) + " as active";
-            this.module.setUpdateHangarData(true);
-            return false; // Still switching to some other hangar
+        if (hangarId.equals(currentHangar) && this.isActiveShip(hangarId)) {
+            this.switchingShip = false;
+            return true; // Already in the correct hangar and ship active
         }
-
-        if (this.isSwitchDoneButListOld(hangarId)) {
+        if (this.isSwitchUnderway(hangarId)) {
             this.switchingShip = true;
-            this.shipSwitchWait = "the hangar list still shows " + shipName(currentHangar) + " as active";
-            this.module.setUpdateHangarData(true);
-            return false; // The game shows the new ship already; asking again would switch twice
+            this.waitForSwitch(hangarId, currentHangar);
+            return false; // Still switching; asking again would switch twice
         }
         if (!this.module.backpageHelper.canChangeHangar()) {
             this.shipSwitchWait = "waiting to send the switch request";
@@ -336,13 +321,28 @@ public final class GateBuilder {
     }
 
     /**
-     * Checks if the server accepted a switch to this hangar in the last minute and the game shows
-     * its ship already: then only the hangar list is old. The switch reconnects the game, and the
-     * module resets the builder meanwhile, so this is kept by the backpage helper.
+     * Checks if a switch to this hangar is on its way: the last request was not refused (after a
+     * refusal, ask again instead of waiting for a switch that won't come), or the server took a
+     * request for it in the last minute, or may have. The switch reconnects the game, and the
+     * module resets the builder meanwhile, so the backpage helper keeps the latter.
      */
-    private boolean isSwitchDoneButListOld(String hangarId) {
-        return this.module.backpageHelper.wasHangarChangeAccepted(Integer.parseInt(hangarId), 60_000L)
-                && this.isActiveShip(hangarId);
+    private boolean isSwitchUnderway(String hangarId) {
+        boolean requested = this.switchingShip && !this.shipSwitchRequestFailed;
+        return requested || this.module.backpageHelper
+                .mayHaveAcceptedHangarChange(Integer.parseInt(hangarId), 60_000L);
+    }
+
+    /**
+     * Keeps why the switch on its way is not done yet, and reloads the hangar list if it is old.
+     */
+    private void waitForSwitch(String hangarId, String currentHangar) {
+        if (hangarId.equals(currentHangar)) {
+            this.shipSwitchWait = "the hangar list shows " + shipName(hangarId)
+                    + " as active, but the game still shows the old ship";
+            return;
+        }
+        this.shipSwitchWait = "the hangar list still shows " + shipName(currentHangar) + " as active";
+        this.module.setUpdateHangarData(true);
     }
 
     /**
