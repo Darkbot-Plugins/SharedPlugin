@@ -29,28 +29,31 @@ public final class VoucherRepository {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     /**
-     * Loads the voucher list from the given JSON file.
+     * Parses the voucher list from a JSON string.
      * Accepts either a top-level array or an object with a "vouchers" array.
      */
-    public List<Voucher> loadVouchers(Path path) throws IOException {
-        List<Voucher> vouchers = new ArrayList<>();
-        try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-            JsonElement root = JsonParser.parseReader(reader);
-            JsonArray array = this.extractArray(root);
-            if (array == null) {
-                return vouchers;
-            }
-            for (JsonElement element : array) {
-                if (!element.isJsonObject()) {
-                    continue;
-                }
-                Voucher voucher = this.parseVoucher(element.getAsJsonObject());
-                if (voucher != null) {
-                    vouchers.add(voucher);
-                }
-            }
+    public List<Voucher> parseVouchers(String json, String source) throws IOException {
+        try {
+            return this.parseVouchers(JsonParser.parseString(json));
         } catch (JsonParseException e) {
-            throw new IOException("Invalid JSON in " + path + ": " + e.getMessage(), e);
+            throw new IOException("Invalid JSON from " + source + ": " + e.getMessage(), e);
+        }
+    }
+
+    private List<Voucher> parseVouchers(JsonElement root) {
+        List<Voucher> vouchers = new ArrayList<>();
+        JsonArray array = this.extractArray(root);
+        if (array == null) {
+            return vouchers;
+        }
+        for (JsonElement element : array) {
+            if (!element.isJsonObject()) {
+                continue;
+            }
+            Voucher voucher = this.parseVoucher(element.getAsJsonObject());
+            if (voucher != null) {
+                vouchers.add(voucher);
+            }
         }
         return vouchers;
     }

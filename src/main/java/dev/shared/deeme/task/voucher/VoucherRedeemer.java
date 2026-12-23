@@ -1,8 +1,14 @@
 package dev.shared.deeme.task.voucher;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
@@ -25,9 +31,19 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
     private static final String EVOUCHER_ERROR_MARKER = "id=\"eVoucher_error\"";
     private static final long SUCCESS_DELAY_MS = 5_000L;
 
+    private enum RedeemResult {
+        REDEEMED,
+        ALREADY_REDEEMED,
+        FAILED
+    }
+
     private VoucherRedeemerConfig config;
     private final BackpageHelper backpageHelper;
     private final VoucherRepository repository = new VoucherRepository();
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
 
     /** Last failed attempt timestamp per code, to avoid retrying too often. */
     private final Map<String, Long> failedAttempts = new HashMap<>();
@@ -63,16 +79,15 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     private void processVouchers(long now) {
         LocalDate today = LocalDate.now();
-        Path vouchersPath = Paths.get(this.config.vouchersFile);
-        Path statePath = this.deriveStatePath(vouchersPath);
+        Path statePath = Paths.get(this.config.stateFile);
 
         List<Voucher> vouchers;
         Map<String, String> state;
         try {
-            vouchers = this.repository.loadVouchers(vouchersPath);
+            vouchers = this.fetchRemoteVouchers();
             state = this.repository.loadState(statePath);
         } catch (IOException e) {
-            this.updateStatus("Could not read voucher files: " + e.getMessage());
+            this.updateStatus("Could not read vouchers: " + e.getMessage());
             this.nextActionTime = now + this.intervalMs();
             return;
         }
@@ -83,15 +98,50 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
             return;
         }
 
-        if (this.redeem(candidate)) {
-            state.put(candidate.getCode(), today.toString());
-            this.failedAttempts.remove(candidate.getCode());
-            this.saveState(statePath, state, candidate.getCode());
-            this.updateStatus("Redeemed voucher " + candidate.getCode() + ".");
-            this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
-        } else {
+        RedeemResult result = this.redeem(candidate);
+        if (result == RedeemResult.FAILED) {
             this.failedAttempts.put(candidate.getCode(), now);
             this.nextActionTime = now + this.retryDelayMs();
+            return;
+        }
+        state.put(candidate.getCode(), today.toString());
+        this.failedAttempts.remove(candidate.getCode());
+        this.saveState(statePath, state, candidate.getCode());
+        this.updateStatus(result == RedeemResult.REDEEMED
+                ? "Redeemed voucher " + candidate.getCode() + "."
+                : "Voucher " + candidate.getCode() + " was already redeemed.");
+        this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
+    }
+
+    /**
+     * Downloads the voucher list from the configured GitHub URL.
+     */
+    private List<Voucher> fetchRemoteVouchers() throws IOException {
+        String url = this.config.vouchersUrl;
+        if (url == null || url.isBlank()) {
+            throw new IOException("Vouchers URL is not configured.");
+        }
+        url = url.trim();
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("User-Agent", "SharedPlugin")
+                    .GET()
+                    .build();
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid voucher URL: " + e.getMessage(), e);
+        }
+        try {
+            HttpResponse<String> response = this.httpClient.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                throw new IOException("HTTP " + response.statusCode() + " from " + url);
+            }
+            return this.repository.parseVouchers(response.body(), url);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Request interrupted", e);
         }
     }
 
@@ -128,13 +178,13 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
      * Redeems a voucher through the internal voucher page. It first loads the page
      * to get the reloadToken, then posts the code as the form does.
      */
-    private boolean redeem(Voucher voucher) {
+    private RedeemResult redeem(Voucher voucher) {
         this.updateStatus("Redeeming voucher " + voucher.getCode() + "...");
         try {
             String token = this.fetchReloadToken();
             if (token == null) {
                 this.updateStatus("Could not read reloadToken from the voucher page.");
-                return false;
+                return RedeemResult.FAILED;
             }
             String response = this.backpageHelper.postHttp(INDEX_INTERNAL_ES)
                     .setRawParam("action", ACTION_EVOUCHER)
@@ -143,10 +193,10 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
                     .setRawParam("redeem", "Canjear")
                     .setHeader("Referer", this.backpageHelper.referer(ACTION_EVOUCHER))
                     .getContent();
-            return this.isRedeemSuccessful(voucher, response);
+            return this.interpretResponse(voucher, response);
         } catch (IOException e) {
             this.updateStatus("Could not redeem voucher " + voucher.getCode() + ": " + e.getMessage());
-            return false;
+            return RedeemResult.FAILED;
         }
     }
 
@@ -169,19 +219,31 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     /**
      * The page shows an error div when the redemption fails. No error div means
-     * the code was accepted.
+     * the code was accepted. Some errors mean the code was already used, so it
+     * must not be retried.
      */
-    private boolean isRedeemSuccessful(Voucher voucher, String response) {
+    private RedeemResult interpretResponse(Voucher voucher, String response) {
         if (response == null || response.isBlank()) {
             this.updateStatus("Empty response while redeeming " + voucher.getCode() + ".");
-            return false;
+            return RedeemResult.FAILED;
         }
         String error = this.extractVoucherError(response);
-        if (error != null) {
-            this.updateStatus("Voucher " + voucher.getCode() + " not redeemed: " + error);
-            return false;
+        if (error == null) {
+            return RedeemResult.REDEEMED;
         }
-        return true;
+        if (this.isAlreadyRedeemedError(error)) {
+            return RedeemResult.ALREADY_REDEEMED;
+        }
+        this.updateStatus("Voucher " + voucher.getCode() + " not redeemed: " + error);
+        return RedeemResult.FAILED;
+    }
+
+    private boolean isAlreadyRedeemedError(String error) {
+        String lower = error.toLowerCase();
+        boolean already = lower.contains("ya") || lower.contains("already");
+        boolean used = lower.contains("canjead") || lower.contains("utilizad")
+                || lower.contains("redeem") || lower.contains("used");
+        return already && used;
     }
 
     private String extractVoucherError(String html) {
@@ -198,10 +260,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
             return "unknown error";
         }
         return html.substring(tagEnd + 1, divEnd).replaceAll("<[^>]*>", " ").trim();
-    }
-
-    private Path deriveStatePath(Path vouchersPath) {
-        return vouchersPath.resolveSibling(vouchersPath.getFileName().toString() + ".state.json");
     }
 
     private long intervalMs() {
