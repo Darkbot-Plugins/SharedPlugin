@@ -101,33 +101,38 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
         long retryDelay = this.retryDelayMs();
         for (Voucher voucher : vouchers) {
-            if (this.isPending(voucher, state, today, now, retryDelay)) {
-                String code = voucher.getCode();
-                RedeemResult result = this.redeem(voucher);
-                if (result == RedeemResult.FAILED) {
-                    this.failedAttempts.put(code, now);
-                } else {
-                    state.put(code, today.toString());
-                    this.failedAttempts.remove(code);
-                    try {
-                        this.repository.markRedeemed(statePath, code, today.toString());
-                        this.unsavedRedemptions.remove(code);
-                    } catch (IOException e) {
-                        this.unsavedRedemptions.put(code, today.toString());
-                        this.updateStatus("Redeemed voucher " + code + " but could not save state: "
-                                + e.getMessage());
-                        this.nextActionTime = now + this.intervalMs();
-                        return;
-                    }
-                    this.updateStatus(result == RedeemResult.REDEEMED
-                            ? "Redeemed voucher " + code + "."
-                            : "Voucher " + code + " was already redeemed.");
-                    this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
-                    return;
-                }
+            if (this.isPending(voucher, state, today, now, retryDelay)
+                    && this.tryRedeem(voucher, state, statePath, today, now)) {
+                return;
             }
         }
         this.nextActionTime = now + this.intervalMs();
+    }
+
+    private boolean tryRedeem(Voucher voucher, Map<String, String> state, Path statePath,
+            LocalDate today, long now) {
+        String code = voucher.getCode();
+        RedeemResult result = this.redeem(voucher);
+        if (result == RedeemResult.FAILED) {
+            this.failedAttempts.put(code, now);
+            return false;
+        }
+        state.put(code, today.toString());
+        this.failedAttempts.remove(code);
+        try {
+            this.repository.markRedeemed(statePath, code, today.toString());
+            this.unsavedRedemptions.remove(code);
+        } catch (IOException e) {
+            this.unsavedRedemptions.put(code, today.toString());
+            this.updateStatus("Redeemed voucher " + code + " but could not save state: " + e.getMessage());
+            this.nextActionTime = now + this.intervalMs();
+            return true;
+        }
+        this.updateStatus(result == RedeemResult.REDEEMED
+                ? "Redeemed voucher " + code + "."
+                : "Voucher " + code + " was already redeemed.");
+        this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
+        return true;
     }
 
     private boolean isPending(Voucher voucher, Map<String, String> state, LocalDate today,
