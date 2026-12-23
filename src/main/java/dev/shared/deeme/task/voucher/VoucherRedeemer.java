@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -66,6 +67,7 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     @Override
     public void onTickTask() {
+        // All logic runs on the background tick
     }
 
     @Override
@@ -81,7 +83,7 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
     }
 
     private void processVouchers(long now) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(ZoneId.systemDefault());
         Path statePath = Paths.get(STATE_FILE);
 
         List<Voucher> vouchers;
@@ -99,37 +101,43 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
         long retryDelay = this.retryDelayMs();
         for (Voucher voucher : vouchers) {
-            String code = voucher.getCode();
-            if (state.containsKey(code) || !voucher.isValidOn(today)) {
-                continue;
+            if (this.isPending(voucher, state, today, now, retryDelay)) {
+                String code = voucher.getCode();
+                RedeemResult result = this.redeem(voucher);
+                if (result == RedeemResult.FAILED) {
+                    this.failedAttempts.put(code, now);
+                } else {
+                    state.put(code, today.toString());
+                    this.failedAttempts.remove(code);
+                    try {
+                        this.repository.markRedeemed(statePath, code, today.toString());
+                        this.unsavedRedemptions.remove(code);
+                    } catch (IOException e) {
+                        this.unsavedRedemptions.put(code, today.toString());
+                        this.updateStatus("Redeemed voucher " + code + " but could not save state: "
+                                + e.getMessage());
+                        this.nextActionTime = now + this.intervalMs();
+                        return;
+                    }
+                    this.updateStatus(result == RedeemResult.REDEEMED
+                            ? "Redeemed voucher " + code + "."
+                            : "Voucher " + code + " was already redeemed.");
+                    this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
+                    return;
+                }
             }
-            Long lastFailure = this.failedAttempts.get(code);
-            if (lastFailure != null && now - lastFailure < retryDelay) {
-                continue;
-            }
-            RedeemResult result = this.redeem(voucher);
-            if (result == RedeemResult.FAILED) {
-                this.failedAttempts.put(code, now);
-                continue;
-            }
-            state.put(code, today.toString());
-            this.failedAttempts.remove(code);
-            try {
-                this.repository.markRedeemed(statePath, code, today.toString());
-                this.unsavedRedemptions.remove(code);
-            } catch (IOException e) {
-                this.unsavedRedemptions.put(code, today.toString());
-                this.updateStatus("Redeemed voucher " + code + " but could not save state: " + e.getMessage());
-                this.nextActionTime = now + this.intervalMs();
-                return;
-            }
-            this.updateStatus(result == RedeemResult.REDEEMED
-                    ? "Redeemed voucher " + code + "."
-                    : "Voucher " + code + " was already redeemed.");
-            this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
-            return;
         }
         this.nextActionTime = now + this.intervalMs();
+    }
+
+    private boolean isPending(Voucher voucher, Map<String, String> state, LocalDate today,
+            long now, long retryDelay) {
+        String code = voucher.getCode();
+        if (state.containsKey(code) || !voucher.isValidOn(today)) {
+            return false;
+        }
+        Long lastFailure = this.failedAttempts.get(code);
+        return lastFailure == null || now - lastFailure >= retryDelay;
     }
 
     private void retryUnsavedState(Path statePath) {
@@ -295,11 +303,11 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
     }
 
     private long intervalMs() {
-        return (long) this.config.checkIntervalMinutes * 60_000L;
+        return this.config.checkIntervalMinutes * 60_000L;
     }
 
     private long retryDelayMs() {
-        return (long) this.config.retryDelayMinutes * 60_000L;
+        return this.config.retryDelayMinutes * 60_000L;
     }
 
     private void updateStatus(String message) {
