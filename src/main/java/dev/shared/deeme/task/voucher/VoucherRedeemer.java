@@ -30,6 +30,7 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
     private static final String INDEX_INTERNAL_ES = "indexInternal.es";
     private static final String ACTION_EVOUCHER = "internalEvoucher";
     private static final String RELOAD_TOKEN_MARKER = "name=\"reloadToken\" value=\"";
+    private static final String REDEEM_MARKER = "name=\"redeem\"";
     private static final String EVOUCHER_ERROR_MARKER = "id=\"eVoucher_error\"";
     private static final long SUCCESS_DELAY_MS = 5_000L;
 
@@ -179,16 +180,22 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
     private RedeemResult redeem(Voucher voucher) {
         this.updateStatus("Redeeming voucher " + voucher.getCode() + "...");
         try {
-            String token = this.fetchReloadToken();
+            String html = this.fetchVoucherPage();
+            String token = this.extractReloadToken(html);
             if (token == null) {
                 this.updateStatus("Could not read reloadToken from the voucher page.");
+                return RedeemResult.FAILED;
+            }
+            String redeemValue = this.extractRedeemValue(html);
+            if (redeemValue == null) {
+                this.updateStatus("Could not read the redeem button value from the voucher page.");
                 return RedeemResult.FAILED;
             }
             String response = this.backpageHelper.postHttp(INDEX_INTERNAL_ES)
                     .setRawParam("action", ACTION_EVOUCHER)
                     .setRawParam("reloadToken", token)
                     .setRawParam("evoucher", voucher.getCode())
-                    .setRawParam("redeem", "Canjear")
+                    .setRawParam("redeem", redeemValue)
                     .setHeader("Referer", this.backpageHelper.referer(ACTION_EVOUCHER))
                     .getContent();
             return this.interpretResponse(voucher, response);
@@ -198,11 +205,14 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         }
     }
 
-    private String fetchReloadToken() throws IOException {
-        String html = this.backpageHelper.getHttp(INDEX_INTERNAL_ES)
+    private String fetchVoucherPage() throws IOException {
+        return this.backpageHelper.getHttp(INDEX_INTERNAL_ES)
                 .setRawParam("action", ACTION_EVOUCHER)
                 .setHeader("Referer", this.backpageHelper.referer("internalStart"))
                 .getContent();
+    }
+
+    private String extractReloadToken(String html) {
         if (html == null) {
             return null;
         }
@@ -213,6 +223,35 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         int valueStart = start + RELOAD_TOKEN_MARKER.length();
         int end = html.indexOf('"', valueStart);
         return end < 0 ? null : html.substring(valueStart, end);
+    }
+
+    /**
+     * Reads the localized value of the redeem button. Returns null when it cannot
+     * be found, so no redemption request is sent.
+     */
+    private String extractRedeemValue(String html) {
+        if (html == null) {
+            return null;
+        }
+        int marker = html.indexOf(REDEEM_MARKER);
+        if (marker < 0) {
+            return null;
+        }
+        int tagEnd = html.indexOf('>', marker);
+        if (tagEnd < 0) {
+            return null;
+        }
+        String tag = html.substring(marker, tagEnd);
+        int valueStart = tag.indexOf("value=\"");
+        if (valueStart < 0) {
+            return null;
+        }
+        valueStart += "value=\"".length();
+        int valueEnd = tag.indexOf('"', valueStart);
+        if (valueEnd < 0) {
+            return null;
+        }
+        return tag.substring(valueStart, valueEnd);
     }
 
     /**
@@ -238,8 +277,11 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     private boolean isAlreadyRedeemedError(String error) {
         String lower = error.toLowerCase();
-        boolean already = lower.contains("ya") || lower.contains("already");
+        boolean already = lower.contains("ya") || lower.contains("already")
+                || lower.contains("bereits");
         boolean used = lower.contains("canjead") || lower.contains("utilizad")
+                || lower.contains("eingelöst") || lower.contains("eingeloest")
+                || lower.contains("benutzt") || lower.contains("verwendet")
                 || lower.contains("redeem") || lower.contains("used");
         return already && used;
     }
