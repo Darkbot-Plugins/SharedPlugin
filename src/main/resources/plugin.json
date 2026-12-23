@@ -1,7 +1,7 @@
 {
 	"name": "SharedPlugin",
 	"author": "Several Devs",
-	"version": "0.14.2",
+	"version": "0.14.3",
 	"minVersion": "1.131.6 beta 3",
 	"supportedVersion": "1.132.0 alpha 2",
 	"basePackage": "dev.shared",
@@ -21,7 +21,8 @@
 		"dev.shared.do_gamer.task.autobuy.Autobuy",
 		"dev.shared.halizeur.log_overlay.LogOverlay",
 		"dev.shared.fix3dll.behaviour.auto_dispatch.AutoDispatch",
-		"dev.shared.fix3dll.behaviour.orbital_sweeper.OrbitalSweeperUpgrader"
+		"dev.shared.fix3dll.behaviour.orbital_sweeper.OrbitalSweeperUpgrader",
+		"dev.shared.deeme.task.voucher.VoucherRedeemer"
 	],
 	"update": "https://raw.githubusercontent.com/Darkbot-Plugins/SharedPlugin/main/src/main/resources/plugin.json",
 	"download": "https://github.com/Darkbot-Plugins/SharedPlugin/releases/latest/download/SharedPlugin.jar"

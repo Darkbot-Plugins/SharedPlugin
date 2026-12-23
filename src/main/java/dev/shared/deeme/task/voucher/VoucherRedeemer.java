@@ -1,0 +1,222 @@
+package dev.shared.deeme.task.voucher;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import dev.shared.deeme.task.voucher.config.VoucherRedeemerConfig;
+import dev.shared.do_gamer.utils.BackpageHelper;
+import eu.darkbot.api.PluginAPI;
+import eu.darkbot.api.config.ConfigSetting;
+import eu.darkbot.api.extensions.Configurable;
+import eu.darkbot.api.extensions.Feature;
+import eu.darkbot.api.extensions.Task;
+
+@Feature(name = "Voucher Redeemer", description = "Automatically redeems voucher codes from a JSON file when they become valid")
+public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemerConfig> {
+
+    private static final String INDEX_INTERNAL_ES = "indexInternal.es";
+    private static final String ACTION_EVOUCHER = "internalEvoucher";
+    private static final String RELOAD_TOKEN_MARKER = "name=\"reloadToken\" value=\"";
+    private static final String EVOUCHER_ERROR_MARKER = "id=\"eVoucher_error\"";
+    private static final long SUCCESS_DELAY_MS = 5_000L;
+
+    private VoucherRedeemerConfig config;
+    private final BackpageHelper backpageHelper;
+    private final VoucherRepository repository = new VoucherRepository();
+
+    /** Last failed attempt timestamp per code, to avoid retrying too often. */
+    private final Map<String, Long> failedAttempts = new HashMap<>();
+
+    private long nextActionTime = 0L;
+    private String lastStatus = "";
+
+    public VoucherRedeemer(PluginAPI api) {
+        this.backpageHelper = new BackpageHelper(api);
+    }
+
+    @Override
+    public void setConfig(ConfigSetting<VoucherRedeemerConfig> object) {
+        this.config = object.getValue();
+    }
+
+    @Override
+    public void onTickTask() {
+        // All logic runs on the background tick
+    }
+
+    @Override
+    public void onBackgroundTick() {
+        if (this.config == null || !this.backpageHelper.isValid()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now < this.nextActionTime) {
+            return;
+        }
+        this.processVouchers(now);
+    }
+
+    private void processVouchers(long now) {
+        LocalDate today = LocalDate.now();
+        Path vouchersPath = Paths.get(this.config.vouchersFile);
+        Path statePath = this.deriveStatePath(vouchersPath);
+
+        List<Voucher> vouchers;
+        Map<String, String> state;
+        try {
+            vouchers = this.repository.loadVouchers(vouchersPath);
+            state = this.repository.loadState(statePath);
+        } catch (IOException e) {
+            this.updateStatus("Could not read voucher files: " + e.getMessage());
+            this.nextActionTime = now + this.intervalMs();
+            return;
+        }
+
+        Voucher candidate = this.findCandidate(vouchers, state, today, now);
+        if (candidate == null) {
+            this.nextActionTime = now + this.intervalMs();
+            return;
+        }
+
+        if (this.redeem(candidate)) {
+            state.put(candidate.getCode(), today.toString());
+            this.failedAttempts.remove(candidate.getCode());
+            this.saveState(statePath, state, candidate.getCode());
+            this.updateStatus("Redeemed voucher " + candidate.getCode() + ".");
+            this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
+        } else {
+            this.failedAttempts.put(candidate.getCode(), now);
+            this.nextActionTime = now + this.retryDelayMs();
+        }
+    }
+
+    /**
+     * Returns the first voucher that is valid today, not redeemed yet and not in
+     * the retry cooldown, or null when none applies.
+     */
+    private Voucher findCandidate(List<Voucher> vouchers, Map<String, String> state,
+            LocalDate today, long now) {
+        long retryDelay = this.retryDelayMs();
+        for (Voucher voucher : vouchers) {
+            String code = voucher.getCode();
+            if (state.containsKey(code) || !voucher.isValidOn(today)) {
+                continue;
+            }
+            Long lastFailure = this.failedAttempts.get(code);
+            if (lastFailure != null && now - lastFailure < retryDelay) {
+                continue;
+            }
+            return voucher;
+        }
+        return null;
+    }
+
+    private void saveState(Path statePath, Map<String, String> state, String code) {
+        try {
+            this.repository.saveState(statePath, state);
+        } catch (IOException e) {
+            this.updateStatus("Redeemed " + code + " but could not save state: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Redeems a voucher through the internal voucher page. It first loads the page
+     * to get the reloadToken, then posts the code as the form does.
+     */
+    private boolean redeem(Voucher voucher) {
+        this.updateStatus("Redeeming voucher " + voucher.getCode() + "...");
+        try {
+            String token = this.fetchReloadToken();
+            if (token == null) {
+                this.updateStatus("Could not read reloadToken from the voucher page.");
+                return false;
+            }
+            String response = this.backpageHelper.postHttp(INDEX_INTERNAL_ES)
+                    .setRawParam("action", ACTION_EVOUCHER)
+                    .setRawParam("reloadToken", token)
+                    .setRawParam("evoucher", voucher.getCode())
+                    .setRawParam("redeem", "Canjear")
+                    .setHeader("Referer", this.backpageHelper.referer(ACTION_EVOUCHER))
+                    .getContent();
+            return this.isRedeemSuccessful(voucher, response);
+        } catch (IOException e) {
+            this.updateStatus("Could not redeem voucher " + voucher.getCode() + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    private String fetchReloadToken() throws IOException {
+        String html = this.backpageHelper.getHttp(INDEX_INTERNAL_ES)
+                .setRawParam("action", ACTION_EVOUCHER)
+                .setHeader("Referer", this.backpageHelper.referer("internalStart"))
+                .getContent();
+        if (html == null) {
+            return null;
+        }
+        int start = html.indexOf(RELOAD_TOKEN_MARKER);
+        if (start < 0) {
+            return null;
+        }
+        int valueStart = start + RELOAD_TOKEN_MARKER.length();
+        int end = html.indexOf('"', valueStart);
+        return end < 0 ? null : html.substring(valueStart, end);
+    }
+
+    /**
+     * The page shows an error div when the redemption fails. No error div means
+     * the code was accepted.
+     */
+    private boolean isRedeemSuccessful(Voucher voucher, String response) {
+        if (response == null || response.isBlank()) {
+            this.updateStatus("Empty response while redeeming " + voucher.getCode() + ".");
+            return false;
+        }
+        String error = this.extractVoucherError(response);
+        if (error != null) {
+            this.updateStatus("Voucher " + voucher.getCode() + " not redeemed: " + error);
+            return false;
+        }
+        return true;
+    }
+
+    private String extractVoucherError(String html) {
+        int marker = html.indexOf(EVOUCHER_ERROR_MARKER);
+        if (marker < 0) {
+            return null;
+        }
+        int tagEnd = html.indexOf('>', marker);
+        if (tagEnd < 0) {
+            return "unknown error";
+        }
+        int divEnd = html.indexOf("</div>", tagEnd);
+        if (divEnd < 0) {
+            return "unknown error";
+        }
+        return html.substring(tagEnd + 1, divEnd).replaceAll("<[^>]*>", " ").trim();
+    }
+
+    private Path deriveStatePath(Path vouchersPath) {
+        return vouchersPath.resolveSibling(vouchersPath.getFileName().toString() + ".state.json");
+    }
+
+    private long intervalMs() {
+        return (long) this.config.checkIntervalMinutes * 60_000L;
+    }
+
+    private long retryDelayMs() {
+        return (long) this.config.retryDelayMinutes * 60_000L;
+    }
+
+    private void updateStatus(String message) {
+        if (message.equals(this.lastStatus)) {
+            return;
+        }
+        this.lastStatus = message;
+        System.out.println("VoucherRedeemer: " + message);
+    }
+}
