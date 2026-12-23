@@ -48,7 +48,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
-    /** Last failed attempt timestamp per code, to avoid retrying too often. */
     private final Map<String, Long> failedAttempts = new HashMap<>();
 
     private long nextActionTime = 0L;
@@ -65,7 +64,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     @Override
     public void onTickTask() {
-        // All logic runs on the background tick
     }
 
     @Override
@@ -116,9 +114,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         this.nextActionTime = System.currentTimeMillis() + SUCCESS_DELAY_MS;
     }
 
-    /**
-     * Downloads the voucher list from the configured GitHub URL.
-     */
     private List<Voucher> fetchRemoteVouchers() throws IOException {
         String url = VOUCHERS_URL;
         HttpRequest request;
@@ -144,10 +139,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         }
     }
 
-    /**
-     * Returns the first voucher that is valid today, not redeemed yet and not in
-     * the retry cooldown, or null when none applies.
-     */
     private Voucher findCandidate(List<Voucher> vouchers, Map<String, String> state,
             LocalDate today, long now) {
         long retryDelay = this.retryDelayMs();
@@ -173,10 +164,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         }
     }
 
-    /**
-     * Redeems a voucher through the internal voucher page. It first loads the page
-     * to get the reloadToken, then posts the code as the form does.
-     */
     private RedeemResult redeem(Voucher voucher) {
         this.updateStatus("Redeeming voucher " + voucher.getCode() + "...");
         try {
@@ -225,10 +212,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         return end < 0 ? null : html.substring(valueStart, end);
     }
 
-    /**
-     * Reads the localized value of the redeem button. Returns null when it cannot
-     * be found, so no redemption request is sent.
-     */
     private String extractRedeemValue(String html) {
         if (html == null) {
             return null;
@@ -254,11 +237,6 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
         return tag.substring(valueStart, valueEnd);
     }
 
-    /**
-     * The page shows an error div when the redemption fails. No error div means
-     * the code was accepted. Some errors mean the code was already used, so it
-     * must not be retried.
-     */
     private RedeemResult interpretResponse(Voucher voucher, String response) {
         if (response == null || response.isBlank()) {
             this.updateStatus("Empty response while redeeming " + voucher.getCode() + ".");

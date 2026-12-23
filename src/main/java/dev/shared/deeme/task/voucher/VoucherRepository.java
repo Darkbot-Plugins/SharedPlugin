@@ -21,17 +21,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
-/**
- * Reads voucher definitions and persisted redemption state from disk.
- */
 public final class VoucherRepository {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
-    /**
-     * Parses the voucher list from a JSON string.
-     * Accepts either a top-level array or an object with a "vouchers" array.
-     */
     public List<Voucher> parseVouchers(String json, String source) throws IOException {
         try {
             return this.parseVouchers(JsonParser.parseString(json));
@@ -58,10 +51,6 @@ public final class VoucherRepository {
         return vouchers;
     }
 
-    /**
-     * Loads the redeemed codes map (code -> redemption date) from the state file,
-     * returning an empty map when the file does not exist yet.
-     */
     public Map<String, String> loadState(Path path) throws IOException {
         Map<String, String> state = new LinkedHashMap<>();
         if (!Files.exists(path)) {
@@ -83,9 +72,6 @@ public final class VoucherRepository {
         return state;
     }
 
-    /**
-     * Persists the redeemed codes map to the state file.
-     */
     public void saveState(Path path, Map<String, String> state) throws IOException {
         Path parent = path.getParent();
         if (parent != null) {

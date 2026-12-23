@@ -18,9 +18,6 @@ public final class VoucherRedeemerConfig {
     @Number(min = 1, max = 1440, step = 1)
     public int retryDelayMinutes = 60;
 
-    /**
-     * Instructions block for the configuration panel.
-     */
     public static class Instructions extends ConfigHtmlInstructions {
         @Override
         public String getEditorValue() {
