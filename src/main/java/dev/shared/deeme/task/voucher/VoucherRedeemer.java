@@ -25,6 +25,8 @@ import eu.darkbot.api.extensions.Task;
 @Feature(name = "Voucher Redeemer", description = "Automatically redeems voucher codes from a JSON file when they become valid")
 public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemerConfig> {
 
+    private static final String VOUCHERS_URL = "https://raw.githubusercontent.com/Darkbot-Plugins/SharedPlugin/main/vouchers.json";
+    private static final String STATE_FILE = "vouchers.state.json";
     private static final String INDEX_INTERNAL_ES = "indexInternal.es";
     private static final String ACTION_EVOUCHER = "internalEvoucher";
     private static final String RELOAD_TOKEN_MARKER = "name=\"reloadToken\" value=\"";
@@ -79,7 +81,7 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
 
     private void processVouchers(long now) {
         LocalDate today = LocalDate.now();
-        Path statePath = Paths.get(this.config.stateFile);
+        Path statePath = Paths.get(STATE_FILE);
 
         List<Voucher> vouchers;
         Map<String, String> state;
@@ -117,11 +119,7 @@ public final class VoucherRedeemer implements Task, Configurable<VoucherRedeemer
      * Downloads the voucher list from the configured GitHub URL.
      */
     private List<Voucher> fetchRemoteVouchers() throws IOException {
-        String url = this.config.vouchersUrl;
-        if (url == null || url.isBlank()) {
-            throw new IOException("Vouchers URL is not configured.");
-        }
-        url = url.trim();
+        String url = VOUCHERS_URL;
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder(URI.create(url))

@@ -10,12 +10,6 @@ import eu.darkbot.api.config.annotations.Readonly;
 @Configuration("deeme.voucher_redeemer")
 public final class VoucherRedeemerConfig {
 
-    @Option("deeme.voucher_redeemer.vouchers_url")
-    public String vouchersUrl = "https://raw.githubusercontent.com/Darkbot-Plugins/SharedPlugin/main/vouchers.json";
-
-    @Option("deeme.voucher_redeemer.state_file")
-    public String stateFile = "vouchers.state.json";
-
     @Option("deeme.voucher_redeemer.check_interval")
     @Number(min = 1, max = 1440, step = 1)
     public int checkIntervalMinutes = 30;
@@ -34,8 +28,8 @@ public final class VoucherRedeemerConfig {
                     "JSON array of objects: code, start, end.",
                     "Dates use the yyyy-MM-dd format and are inclusive.",
                     "Example: [{\"code\":\"CODE\",\"start\":\"2026-01-01\",\"end\":\"2026-01-31\"]}",
-                    "The voucher list is always downloaded from the GitHub URL.",
-                    "Redeemed codes are stored locally in the configured state file.");
+                    "The voucher list is downloaded from the plugin's GitHub URL.",
+                    "Redeemed codes are stored locally in vouchers.state.json.");
         }
     }
 
