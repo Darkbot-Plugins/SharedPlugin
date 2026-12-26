@@ -450,7 +450,13 @@ public final class SimpleGalaxyGate implements Module, Task,
 
         // No NPCs, collect boxes or jump to next map
         StateStore.request(StateStore.State.COLLECTING);
-        if (this.config.other.useRunConfig) {
+
+        // Finish the selected gate using a specific ship config (formation).
+        // Takes priority over the default run config.
+        if (this.config.finishGate.enabled
+                && this.config.finishGate.shipMode != null) {
+            this.hero.setMode(this.config.finishGate.shipMode);
+        } else if (this.config.other.useRunConfig) {
             this.hero.setRunMode();
         }
         if (gateHandler.collectTickModule()) {
