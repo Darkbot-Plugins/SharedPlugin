@@ -145,6 +145,15 @@ public final class SweeperSchedule implements API.Singleton {
     }
 
     /**
+     * @return {@code true} if the balance of the last known module state, plus the resources
+     *         received since it was read, covers the price it waits for; {@code false} while the
+     *         module state is unknown
+     */
+    boolean canAfford() {
+        return this.last != null && this.last.isAffordableWith(this.received);
+    }
+
+    /**
      * Counts Xyralith received while an upgrade runs, and asks for a check once it is expected to
      * cover the last known skip price. That price only drops over time, so the current one is
      * then covered as well.

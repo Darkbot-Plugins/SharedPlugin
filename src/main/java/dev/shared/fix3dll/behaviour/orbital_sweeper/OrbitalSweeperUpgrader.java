@@ -463,9 +463,9 @@ public final class OrbitalSweeperUpgrader implements Behavior, Configurable<Orbi
             return;
         }
         SweeperSnapshot snapshot = read.get();
-        if (snapshot.canSkip() && this.config.useXyralith) {
+        if (snapshot.isBuilding() && this.config.useXyralith && this.schedule.canAfford()) {
             this.click(snapshot, this.window.clickSkip(), SweeperState.AWAIT_SKIP, "skipping");
-        } else if (snapshot.canUpgrade()) {
+        } else if (snapshot.awaitsUpgrade() && this.schedule.canAfford()) {
             this.click(snapshot, this.window.clickUpgrade(), SweeperState.AWAIT_UPGRADE, "upgrading");
         } else {
             this.closeThenWait(snapshot);
