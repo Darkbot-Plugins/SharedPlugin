@@ -35,12 +35,12 @@ final class SweeperReader {
     static final int PROXY_VIEW_DATA = 0x48;
     static final int VIEW_DATA_PASS = 0x30;
     static final int VIEW_DATA_SWEEPER = 0x38;
-    static final int PASS_SECONDS_LEFT = 0x30;
-    static final int SWEEPER_SECONDS_LEFT = 0x20;
-    static final int SWEEPER_BUILDING = 0x24;
-    static final int SWEEPER_OWNED = 0x2C;
+    static final int PASS_SECONDS_LEFT = 0x20;
+    static final int SWEEPER_SECONDS_LEFT = 0x24;
+    static final int SWEEPER_BUILDING = 0x2C;
+    static final int SWEEPER_OWNED = 0x20;
     static final int SWEEPER_PRICE = 0x34;
-    static final int SWEEPER_LEVEL = 0x38;
+    static final int SWEEPER_LEVEL = 0x28;
     static final int SWEEPER_MAX = 0x40;
     static final int SWEEPER_COST_LOOT_ID = 0x48;
 
