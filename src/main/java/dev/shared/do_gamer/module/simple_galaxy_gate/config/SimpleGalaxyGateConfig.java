@@ -51,6 +51,10 @@ public final class SimpleGalaxyGateConfig {
                     buildList("Ship config:",
                             "Offensive config: used for attacking NPCs in the gate.",
                             "Roam config: used for moving between far targets."),
+                    buildList("Finish gate (formation):",
+                            "Enable <b>Finish Gate</b> to finish the selected gate using a specific ship config.",
+                            "When the gate is finished (no NPCs or boxes left), the bot switches to the configured",
+                            "<b>Ship mode</b> (formation) to complete the remaining wave."),
                     buildList("NPC auto populate:",
                             "NPCs may be <b>automatically</b> configured using built-in gate presets.",
                             "Auto-populated values: radius, and optionally priority and flags.",
@@ -81,6 +85,9 @@ public final class SimpleGalaxyGateConfig {
 
     @Option("do_gamer.simple_galaxy_gate.kamikaze")
     public KamikazeSettings kamikaze = new KamikazeSettings();
+
+    @Option("do_gamer.simple_galaxy_gate.finish_gate")
+    public FinishGateSettings finishGate = new FinishGateSettings();
 
     @Option("do_gamer.simple_galaxy_gate.builder")
     public BuilderSettings builder = new BuilderSettings();
@@ -820,5 +827,37 @@ public final class SimpleGalaxyGateConfig {
                 return option.label();
             }
         }
+    }
+
+    /**
+     * Settings for finishing the selected gate using a specific ship config
+     * (formation). When enabled, the bot switches to the configured ship mode
+     * once the gate is finished (no NPCs/boxes left), so the remaining wave
+     * can be completed in the chosen formation.
+     */
+    public static class FinishGateSettings {
+        public static class Instructions extends ConfigHtmlInstructions {
+            @Override
+            public String getEditorValue() {
+                return buildList(
+                        "Enable this option to finish the selected gate using a specific ship config.",
+                        "When the gate is finished (no NPCs or boxes left), the bot switches to the configured",
+                        "<b>Ship mode</b> (formation) to complete the remaining wave.",
+                        "NPC flag <b>Finish Off</b>: switches to this ship config below 25% HP until destroyed.",
+                        "Works together with the <b>Run config</b> setting.",
+                        "Disabled by default.");
+            }
+        }
+
+        @Option("")
+        @Readonly
+        @Editor(Instructions.class)
+        public String instructions = null;
+
+        @Option("do_gamer.simple_galaxy_gate.finish_gate.enabled")
+        public boolean enabled = false;
+
+        @Option("do_gamer.simple_galaxy_gate.finish_gate.ship_mode")
+        public ShipMode shipMode = ShipMode.of(HeroAPI.Configuration.FIRST, null);
     }
 }

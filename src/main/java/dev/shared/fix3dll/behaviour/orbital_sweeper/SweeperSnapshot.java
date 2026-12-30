@@ -87,6 +87,13 @@ final class SweeperSnapshot {
     }
 
     /**
+     * @return Quantum Prisms owned while idle, Xyralith owned while building
+     */
+    int owned() {
+        return this.owned;
+    }
+
+    /**
      * @return epoch milliseconds at which the running upgrade finishes; meaningless while idle
      */
     long endsAt() {
@@ -106,20 +113,6 @@ final class SweeperSnapshot {
      */
     boolean awaitsUpgrade() {
         return !this.building && !this.max;
-    }
-
-    /**
-     * @return {@code true} if an upgrade can be started now
-     */
-    boolean canUpgrade() {
-        return this.awaitsUpgrade() && this.isAffordableWith(0);
-    }
-
-    /**
-     * @return {@code true} if an upgrade is running and the Xyralith covers the skip price
-     */
-    boolean canSkip() {
-        return this.building && this.isAffordableWith(0);
     }
 
     /**
