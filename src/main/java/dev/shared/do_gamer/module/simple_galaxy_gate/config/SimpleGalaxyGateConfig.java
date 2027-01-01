@@ -678,10 +678,11 @@ public final class SimpleGalaxyGateConfig {
                         buildList("Switch profile:",
                                 "<b>Bot profile</b>: profile to switch to once the gate ends.",
                                 "<b>Only when not available</b>: switch only when resources run out."),
-                        buildList("Run config:",
-                                "Used at the <b>end of wave / gate</b> when there are no NPCs.",
-                                "May be used for <b>Veteran formation</b> to make more honor.",
-                                "NPC flag <b>Finish Off</b>: switches to <b>Run config</b> below 25% HP."),
+                        buildList("Ship configs:",
+                                "<b>End gate config</b>: used at the end of wave / gate when there are no NPCs.",
+                                "<b>Finish Off config</b>: used below 25% HP for NPCs with the <b>Finish Off</b> flag.",
+                                "<b>Outside gate config</b>: used while traveling, building or waiting.",
+                                "End gate and Finish Off may use <b>Veteran formation</b> to make more honor."),
                         buildList("Target switching:",
                                 "Stick to any target: don't switch away from any gate target.",
                                 "NPC flag <b>Stick to Target</b>: like above, but only for that NPC."));
@@ -700,8 +701,11 @@ public final class SimpleGalaxyGateConfig {
         @Option("do_gamer.simple_galaxy_gate.other.only_when_not_available")
         public boolean onlyWhenNotAvailable = false;
 
-        @Option("do_gamer.simple_galaxy_gate.other.use_run_config")
-        public boolean useRunConfig = true;
+        @Option("do_gamer.simple_galaxy_gate.other.finish_gate")
+        public FinishGateSettings finishGate = new FinishGateSettings();
+
+        @Option("do_gamer.simple_galaxy_gate.other.finish_off_mode")
+        public ShipMode finishOffMode = ShipMode.of(HeroAPI.Configuration.SECOND, null);
 
         @Option("do_gamer.simple_galaxy_gate.other.outside_gate")
         public OutsideGateSettings outsideGate = new OutsideGateSettings();
@@ -730,6 +734,17 @@ public final class SimpleGalaxyGateConfig {
         @Option("do_gamer.simple_galaxy_gate.other.debug_info")
         @Dropdown(options = DebugInfoDropdown.class)
         public DebugInfoType debugInfo = DebugInfoType.NONE;
+
+        /**
+         * Settings for the ship config used at the end of a wave/gate
+         */
+        public static class FinishGateSettings {
+            @Option("general.enabled")
+            public boolean enabled = false;
+
+            @Option("do_gamer.simple_galaxy_gate.other.finish_gate.ship_mode")
+            public ShipMode shipMode = ShipMode.of(HeroAPI.Configuration.FIRST, null);
+        }
 
         /**
          * Settings for the ship config used outside the gate

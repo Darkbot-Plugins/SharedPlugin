@@ -188,9 +188,9 @@ public final class CustomLootModule extends LootModule {
             return; // Skip while repairing
         }
         Npc target = this.attack.getTargetAs(Npc.class);
-        // If finishing off, switch to run mode and skip other logic
+        // If finishing off, switch to its config and skip other logic
         if (this.isFinishingOff(target)) {
-            this.hero.setRunMode();
+            this.hero.setMode(this.config.other.finishOffMode);
             return;
         }
         if (target != null && target.isValid()) {
@@ -205,7 +205,7 @@ public final class CustomLootModule extends LootModule {
     }
 
     /**
-     * Determines if the target NPC should be finished off using Run config.
+     * Determines if the target NPC should be finished off using Finish Off config.
      * And keep active for 2 seconds after to collect rewards safely.
      */
     private boolean isFinishingOff(Npc target) {
@@ -215,6 +215,14 @@ public final class CustomLootModule extends LootModule {
             this.finishOffTimer.activate();
             return true;
         }
+        return this.isFinishOffActive();
+    }
+
+    /**
+     * Determines if the Finish Off config is still in use, including the time
+     * after the NPC is destroyed to collect rewards.
+     */
+    public boolean isFinishOffActive() {
         return this.finishOffTimer.isActive();
     }
 

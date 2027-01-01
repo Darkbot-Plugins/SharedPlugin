@@ -106,7 +106,7 @@ public final class MimesisMutinyGate extends GateHandler {
     private boolean handleGateTick() {
         // If there are portal present, prioritize collecting boxes
         if (!this.module.entities.getPortals().isEmpty()) {
-            this.module.hero.setRunMode();
+            this.module.applyFinishGateMode();
             if (!this.handleCollectBoxes(false)) {
                 this.module.jumpToNextMap(); // Exit the gate
             }
