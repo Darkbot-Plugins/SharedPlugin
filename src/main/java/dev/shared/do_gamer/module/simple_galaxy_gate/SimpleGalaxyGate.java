@@ -414,6 +414,16 @@ public final class SimpleGalaxyGate implements Module, Task,
     }
 
     /**
+     * Applies the configured ship mode for the end of a wave/gate, if enabled.
+     * Waits for the Finish Off config to be released, so its rewards are not lost.
+     */
+    public void applyFinishGateMode() {
+        if (this.config.other.finishGate.enabled && !this.lootModule.isFinishOffActive()) {
+            this.hero.setMode(this.config.other.finishGate.shipMode);
+        }
+    }
+
+    /**
      * Create a GateHandler instance.
      */
     private GateHandler createGateHandler() {
@@ -450,9 +460,7 @@ public final class SimpleGalaxyGate implements Module, Task,
 
         // No NPCs, collect boxes or jump to next map
         StateStore.request(StateStore.State.COLLECTING);
-        if (this.config.other.useRunConfig) {
-            this.hero.setRunMode();
-        }
+        this.applyFinishGateMode();
         if (gateHandler.collectTickModule()) {
             return; // Gate handler took action, skip default collection
         }
