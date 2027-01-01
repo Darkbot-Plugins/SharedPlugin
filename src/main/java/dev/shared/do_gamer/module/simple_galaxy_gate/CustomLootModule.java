@@ -190,7 +190,7 @@ public final class CustomLootModule extends LootModule {
         Npc target = this.attack.getTargetAs(Npc.class);
         // If finishing off, switch to its config and skip other logic
         if (this.isFinishingOff(target)) {
-            this.hero.setMode(this.config.other.finishOffMode);
+            this.applyFinishOffMode();
             return;
         }
         if (target != null && target.isValid()) {
@@ -201,6 +201,17 @@ public final class CustomLootModule extends LootModule {
             }
         } else {
             this.hero.setRoamMode();
+        }
+    }
+
+    /**
+     * Applies the configured ship mode for finishing off, or the Run config if disabled.
+     */
+    private void applyFinishOffMode() {
+        if (this.config.other.finishOff.enabled) {
+            this.hero.setMode(this.config.other.finishOff.shipMode);
+        } else {
+            this.hero.setRunMode();
         }
     }
 

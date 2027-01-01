@@ -678,11 +678,6 @@ public final class SimpleGalaxyGateConfig {
                         buildList("Switch profile:",
                                 "<b>Bot profile</b>: profile to switch to once the gate ends.",
                                 "<b>Only when not available</b>: switch only when resources run out."),
-                        buildList("Ship configs:",
-                                "<b>End gate config</b>: used at the end of wave / gate when there are no NPCs.",
-                                "<b>Finish Off config</b>: used below 25% HP for NPCs with the <b>Finish Off</b> flag.",
-                                "<b>Outside gate config</b>: used while traveling, building or waiting.",
-                                "End gate and Finish Off may use <b>Veteran formation</b> to make more honor."),
                         buildList("Target switching:",
                                 "Stick to any target: don't switch away from any gate target.",
                                 "NPC flag <b>Stick to Target</b>: like above, but only for that NPC."));
@@ -704,8 +699,8 @@ public final class SimpleGalaxyGateConfig {
         @Option("do_gamer.simple_galaxy_gate.other.finish_gate")
         public FinishGateSettings finishGate = new FinishGateSettings();
 
-        @Option("do_gamer.simple_galaxy_gate.other.finish_off_mode")
-        public ShipMode finishOffMode = ShipMode.of(HeroAPI.Configuration.SECOND, null);
+        @Option("do_gamer.simple_galaxy_gate.other.finish_off")
+        public FinishOffSettings finishOff = new FinishOffSettings();
 
         @Option("do_gamer.simple_galaxy_gate.other.outside_gate")
         public OutsideGateSettings outsideGate = new OutsideGateSettings();
@@ -739,6 +734,21 @@ public final class SimpleGalaxyGateConfig {
          * Settings for the ship config used at the end of a wave/gate
          */
         public static class FinishGateSettings {
+            public static class Instructions extends ConfigHtmlInstructions {
+                @Override
+                public String getEditorValue() {
+                    return buildList(null,
+                            "Used at the <b>end of wave / gate</b> when there are no NPCs.",
+                            "If disabled, the ship keeps its current config.",
+                            "May be used for <b>Veteran formation</b> to make more honor.");
+                }
+            }
+
+            @Option("")
+            @Readonly
+            @Editor(Instructions.class)
+            public String instructions = null;
+
             @Option("general.enabled")
             public boolean enabled = false;
 
@@ -747,9 +757,49 @@ public final class SimpleGalaxyGateConfig {
         }
 
         /**
+         * Settings for the ship config used for NPCs with the Finish Off flag
+         */
+        public static class FinishOffSettings {
+            public static class Instructions extends ConfigHtmlInstructions {
+                @Override
+                public String getEditorValue() {
+                    return buildList(null,
+                            "Used for NPCs with the <b>Finish Off</b> flag below <b>25%</b> HP.",
+                            "If disabled, the <b>Run config</b> is used.",
+                            "May be used for <b>Veteran formation</b> to make more honor.");
+                }
+            }
+
+            @Option("")
+            @Readonly
+            @Editor(Instructions.class)
+            public String instructions = null;
+
+            @Option("general.enabled")
+            public boolean enabled = false;
+
+            @Option("do_gamer.simple_galaxy_gate.other.finish_off.ship_mode")
+            public ShipMode shipMode = ShipMode.of(HeroAPI.Configuration.FIRST, null);
+        }
+
+        /**
          * Settings for the ship config used outside the gate
          */
         public static class OutsideGateSettings {
+            public static class Instructions extends ConfigHtmlInstructions {
+                @Override
+                public String getEditorValue() {
+                    return buildList(null,
+                            "Used while traveling, building or waiting <b>outside the gate</b>.",
+                            "If disabled, the <b>Run config</b> is used.");
+                }
+            }
+
+            @Option("")
+            @Readonly
+            @Editor(Instructions.class)
+            public String instructions = null;
+
             @Option("general.enabled")
             public boolean enabled = false;
 
